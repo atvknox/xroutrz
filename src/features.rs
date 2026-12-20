@@ -159,6 +159,7 @@ fn strip_md(input: &str) -> String {
 /// filename stem as fallback. The date comes from an explicit source date
 /// (`<time datetime="...">` in HTML, a `date:` line in Markdown or TXT) or
 /// the file's modification time as YYYY-MM-DD.
+#[allow(clippy::too_many_arguments)]
 pub fn build_manifest(
     source_dir: &Path,
     kind: &str,

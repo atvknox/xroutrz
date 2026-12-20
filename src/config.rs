@@ -1,6 +1,6 @@
 use crate::error::{Result, SsgError};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SiteConfig {
@@ -35,21 +35,16 @@ impl Default for ContentConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentModel {
     /// Single content/content.xml, validated against the active theme's
     /// content.rng, rendered through the theme's component templates.
+    #[default]
     Structured,
     /// Compatibility: one content/*.xml per page with <markdown>/<html>
     /// fragments. Uses the built-in page schema.
     Pages,
-}
-
-impl Default for ContentModel {
-    fn default() -> Self {
-        ContentModel::Structured
-    }
 }
 
 impl ContentModel {
@@ -70,17 +65,12 @@ impl ContentModel {
 /// `Multi` renders one HTML file per `<page>` (`dist/about/index.html` for
 /// `slug="about"`), and emits navigation links as real URLs (`/about/`).
 /// No router is needed; each page works without JavaScript.
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RoutingMode {
     Spa,
+    #[default]
     Multi,
-}
-
-impl Default for RoutingMode {
-    fn default() -> Self {
-        RoutingMode::Multi
-    }
 }
 
 impl RoutingMode {
@@ -136,7 +126,7 @@ pub struct ThemeConfig {
     pub name: Option<String>,
 }
 
-pub fn load_config(project_root: &PathBuf) -> Result<SiteConfig> {
+pub fn load_config(project_root: &Path) -> Result<SiteConfig> {
     let new_config = project_root.join("xroutrz.toml");
     let legacy_config = project_root.join("ssg.toml");
     let config_path = if new_config.is_file() {

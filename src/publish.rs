@@ -12,6 +12,14 @@ impl Publisher {
         let staging = project_root.join(".xroutrz-staging");
         let final_dir = project_root.join("dist");
 
+        // Crash recovery: publish() renames dist/ to dist.backup before moving
+        // the new build into place. If the process died in between, dist/ is
+        // missing and the previous site is still in dist.backup, so put it back.
+        let backup = final_dir.with_extension("backup");
+        if !final_dir.exists() && backup.exists() {
+            fs::rename(&backup, &final_dir)?;
+        }
+
         // Clean previous staging
         if staging.exists() {
             fs::remove_dir_all(&staging)?;

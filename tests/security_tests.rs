@@ -47,7 +47,7 @@ fn test_excessive_nesting_rejected() {
     for _ in 0..200 {
         xml.push_str("<div>");
     }
-    xml.push_str("x");
+    xml.push('x');
     for _ in 0..200 {
         xml.push_str("</div>");
     }
@@ -232,4 +232,75 @@ fn test_link_rel_added_doc() {
     let dirty = r#"<a href="https://example.com">link</a>"#;
     let clean = sanitize_html(dirty).expect("sanitize");
     assert!(clean.contains("rel=\"noopener noreferrer\""));
+}
+
+// ---------------------------------------------------------------------------
+// pages-model <canonical> validation
+// ---------------------------------------------------------------------------
+
+fn page_with_canonical(canonical: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<page layout="default.html" slug="test">
+  <meta>
+    <title>T</title>
+    <canonical>{}</canonical>
+  </meta>
+  <body><markdown>hi</markdown></body>
+</page>"#,
+        canonical
+    )
+}
+
+#[test]
+fn test_canonical_attribute_injection_rejected() {
+    use xroutrz::content::parse_xml_page;
+    for bad in [
+        "https://example.com/&quot;&gt;&lt;script&gt;",
+        "https://example.com/\" onmouseover=\"x",
+        "https://example.com/'><b>",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "//evil.example/path",
+        "relative/path",
+    ] {
+        // The XML-escaped forms above decode to HTML-breaking characters;
+        // raw quotes are written as-is inside element text, which is legal XML.
+        let xml = page_with_canonical(bad);
+        assert!(
+            parse_xml_page(&xml, SCHEMA).is_err(),
+            "canonical {:?} must be rejected",
+            bad
+        );
+    }
+}
+
+#[test]
+fn test_canonical_legitimate_values_accepted() {
+    use xroutrz::content::parse_xml_page;
+    for (input, expected) in [
+        ("https://example.com/about/", "https://example.com/about/"),
+        ("http://example.com/", "http://example.com/"),
+        ("/about/", "/about/"),
+        ("", ""),
+        // surrounding whitespace in the XML is trimmed, not rejected
+        ("\n   https://example.com/x/\n  ", "https://example.com/x/"),
+    ] {
+        let xml = page_with_canonical(input);
+        let page = parse_xml_page(&xml, SCHEMA)
+            .unwrap_or_else(|e| panic!("canonical {:?} should be accepted: {}", input, e));
+        assert_eq!(page.canonical.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn test_page_without_canonical_still_parses() {
+    use xroutrz::content::parse_xml_page;
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<page layout="default.html" slug="test">
+  <meta><title>T</title></meta>
+  <body><markdown>hi</markdown></body>
+</page>"#;
+    let page = parse_xml_page(xml, SCHEMA).expect("page without canonical must parse");
+    assert!(page.canonical.is_none());
 }

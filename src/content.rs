@@ -19,6 +19,34 @@ pub enum BodyContent {
     HtmlFragment(String),
 }
 
+/// A page's `<canonical>` is later handed to templates as pre-escaped HTML, so
+/// it must be validated here. It may be empty, an absolute http(s) URL, or a
+/// root-relative path (`/about/`). Anything else, or any character that could
+/// break out of an HTML attribute, is rejected.
+fn validate_canonical(url: &str) -> Result<()> {
+    if url.is_empty() {
+        return Ok(());
+    }
+    let allowed_start = url.starts_with("http://")
+        || url.starts_with("https://")
+        || (url.starts_with('/') && !url.starts_with("//"));
+    if !allowed_start {
+        return Err(SsgError::Security(format!(
+            "canonical '{}' must be an http(s) URL or a root-relative path",
+            url
+        )));
+    }
+    if url.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '&' | '\\')
+    }) {
+        return Err(SsgError::Security(format!(
+            "canonical '{}' contains a forbidden character",
+            url
+        )));
+    }
+    Ok(())
+}
+
 /// Parse a per-page fragment XML file (compatibility model).
 pub fn parse_xml_page(xml: &str, schema: &str) -> Result<PageContent> {
     validate_xml_content(xml, schema)?;
@@ -61,7 +89,11 @@ pub fn parse_xml_page(xml: &str, schema: &str) -> Result<PageContent> {
             match child.tag_name().name() {
                 "title" => title = child.text().unwrap_or("").to_string(),
                 "description" => description = Some(child.text().unwrap_or("").to_string()),
-                "canonical" => canonical = Some(child.text().unwrap_or("").to_string()),
+                "canonical" => {
+                    let value = child.text().unwrap_or("").trim().to_string();
+                    validate_canonical(&value)?;
+                    canonical = Some(value);
+                }
                 "tags" => {
                     for tag in child.children().filter(|n| n.has_tag_name("tag")) {
                         tags.push(tag.text().unwrap_or("").to_string());
@@ -146,10 +178,7 @@ impl Element {
 
     /// True unless `enabled="false"` is explicitly present.
     pub fn is_enabled(&self) -> bool {
-        match self.attr("enabled") {
-            Some("false") | Some("0") | Some("no") => false,
-            _ => true,
-        }
+        !matches!(self.attr("enabled"), Some("false") | Some("0") | Some("no"))
     }
 }
 
@@ -235,10 +264,10 @@ pub fn parse_site_xml(
             )));
         }
 
-        let enabled = match section_node.attribute("enabled") {
-            Some("false") | Some("0") | Some("no") => false,
-            _ => true,
-        };
+        let enabled = !matches!(
+            section_node.attribute("enabled"),
+            Some("false") | Some("0") | Some("no")
+        );
 
         let title = section_node
             .children()

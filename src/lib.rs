@@ -217,7 +217,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_build(project: &Path) -> Result<()> {
-    let config = load_config(&project.to_path_buf())?;
+    let config = load_config(project)?;
 
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
     let theme_path = project.join("themes").join(theme_name);
@@ -726,7 +726,7 @@ fn build_page_context(
 // ---------------------------------------------------------------------------
 
 pub fn cmd_validate(project: &Path) -> Result<()> {
-    let config = load_config(&project.to_path_buf())?;
+    let config = load_config(project)?;
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
     let theme_path = project.join("themes").join(theme_name);
     let theme = Theme::load(&theme_path)?;
@@ -786,7 +786,7 @@ pub fn cmd_validate(project: &Path) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
-    let config = load_config(&project.to_path_buf())?;
+    let config = load_config(project)?;
     if !config.features.dev_server {
         return Err(SsgError::FeatureDisabled(
             "dev_server is disabled in xroutrz.toml".into(),
@@ -891,13 +891,14 @@ pub fn cmd_clean(project: &Path) -> Result<()> {
     let dist = project.join("dist");
     let staging = project.join(".xroutrz-staging");
     let legacy_staging = project.join(".ssg-staging");
+    let backup = project.join("dist.backup");
 
     if dist.exists() {
         fs::remove_dir_all(&dist)?;
         println!("Removed dist/");
     }
 
-    for path in [&staging, &legacy_staging] {
+    for path in [&staging, &legacy_staging, &backup] {
         if path.exists() {
             fs::remove_dir_all(path)?;
             println!("Removed {}", path.file_name().unwrap().to_string_lossy());
@@ -1000,8 +1001,8 @@ fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
                     continue;
                 }
 
-                let target = if url_path.starts_with('/') {
-                    dist_dir.join(&url_path[1..])
+                let target = if let Some(stripped) = url_path.strip_prefix('/') {
+                    dist_dir.join(stripped)
                 } else {
                     path.parent().unwrap_or(dist_dir).join(url_path)
                 };
