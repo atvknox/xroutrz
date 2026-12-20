@@ -64,7 +64,7 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 - `routing` and `[content] model` are independent, and all four combinations are implemented. Automated tests do not yet check the rendered output of each combination (see [Tests](#tests)).
 - `base_url` must start with `http://` or `https://` and must not contain `"`, `'`, `<`, `>`, `&` or whitespace. Anything else is rejected at load time.
 - `author` appears in `<meta name="author">` and in the default theme's footer.
-- `html_minify`, `sitemap`, `rss` and `search_index` control whether those steps and files are produced.
+- `html_minify` applies to both content models. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) are currently generated only by the `pages` model; with `model = "structured"` these three flags have no effect and no such files are produced. `markdown` is likewise only used by the `pages` model.
 - `asset_fingerprint` renames copied assets to `name-<8-char sha256>.ext`. It does not rewrite references to them in templates or content, so reference the fingerprinted name yourself.
 
 ## Theme layout
