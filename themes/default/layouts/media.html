@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="{{ lang | default('en') }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+<meta name="author" content="{{ author }}">
+<meta name="description" content="Media gallery">
+<title>Media - {{ site_title }}</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="site" class="ready">
+<header class="topbar"><nav class="nav" aria-label="Primary"><a href="/">home</a><a href="/about/">about</a><a href="/blogs/">blog</a><a href="/media/">media</a></nav></header>
+<main class="wrap">
+<div class="page-panel prose">
+<div class="page-header"><h2>Media</h2><span class="meta">~/media</span></div>
+{% if manifest and manifest | length > 0 %}
+<div class="media-grid">
+{% for item in manifest %}
+<div class="media-tile">
+<div class="media-box">{% if item.type == "video" %}<span class="video-badge">▶ video</span>{% else %}<img src="/media/{{ item.file }}" alt="{{ item.title | default('') }}" loading="lazy">{% endif %}</div>
+<div class="media-caption">
+<div class="cap-title">{{ item.title | default('Untitled') }}</div>
+<div class="cap-meta">{{ item.date | default('') }}</div>
+</div>
+</div>
+{% endfor %}
+</div>
+{% else %}
+<div class="empty-note">
+<p>No media yet.</p>
+<p>Drop .jpg or .png files into <code>themes/default/assets/media/</code> and list them in <code>themes/default/assets/media/manifest.json</code>.</p>
+</div>
+{% endif %}
+</div>
+</main>
+<footer><div>© 2026 {{ author }}</div><div>Last updated: December 2026</div></footer>
+</div>
+<script src="/script.js"></script>
+</body>
+</html>

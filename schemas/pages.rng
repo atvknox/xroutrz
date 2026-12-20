@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <start>
+    <ref name="page"/>
+  </start>
+
+  <define name="page">
+    <element name="page">
+      <optional>
+        <attribute name="layout"><text/></attribute>
+      </optional>
+      <optional>
+        <attribute name="slug"><text/></attribute>
+      </optional>
+      <ref name="metadata"/>
+      <optional>
+        <ref name="body"/>
+      </optional>
+    </element>
+  </define>
+
+  <define name="metadata">
+    <element name="meta">
+      <zeroOrMore>
+        <choice>
+          <element name="title"><text/></element>
+          <element name="description"><text/></element>
+          <element name="canonical"><text/></element>
+          <element name="date"><text/></element>
+          <element name="tags">
+            <zeroOrMore><element name="tag"><text/></element></zeroOrMore>
+          </element>
+        </choice>
+      </zeroOrMore>
+    </element>
+  </define>
+
+  <define name="body">
+    <element name="body">
+      <choice>
+        <ref name="markdown"/>
+        <ref name="html_fragment"/>
+      </choice>
+    </element>
+  </define>
+
+  <define name="markdown">
+    <element name="markdown"><text/></element>
+  </define>
+
+  <define name="html_fragment">
+    <element name="html">
+      <ref name="any"/>
+    </element>
+  </define>
+
+  <define name="any">
+    <zeroOrMore>
+      <choice>
+        <element>
+          <anyName/>
+          <zeroOrMore>
+            <attribute><anyName/></attribute>
+          </zeroOrMore>
+          <ref name="any"/>
+        </element>
+        <text/>
+      </choice>
+    </zeroOrMore>
+  </define>
+</grammar>

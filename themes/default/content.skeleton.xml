@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<site lang="en">
+  <title>Your Site Title</title>
+  <description>One-line description of your site.</description>
+
+  <section name="home" enabled="true">
+    <title>Home</title>
+    <home-grid>
+      <avatar src="avatar.png" alt="Your avatar" />
+  <hero>
+      <hero_title>Hi, I'm Your Name</hero_title>
+      <hero_sub>A short tagline about you.</hero_sub>
+    </hero>
+    </home-grid>
+    <home-columns>
+      <card-grid>
+      <entry slug="about" icon="01">
+        <title>About Me</title>
+        <paragraph>What you want to say here.</paragraph>
+        <cta>→ Learn more...</cta>
+      </entry>
+      <entry slug="contact" icon="02">
+        <title>Contact</title>
+        <paragraph>How people can reach you.</paragraph>
+        <cta>→ Get in touch...</cta>
+      </entry>
+    </card-grid>
+      
+        <feed-panel kind="blog" href="/blogs/">
+      <title>Blog</title>
+      <href_label>/blogs/ ↗</href_label>
+    </feed-panel>
+        
+      
+    </home-columns>
+<feed-panel kind="media" href="/media/">
+      <title>Media</title>
+      <href_label>/media/ ↗</href_label>
+    </feed-panel>
+  </section>
+
+  <section name="about" enabled="true">
+    <title>About Me</title>
+    <meta>~/about</meta>
+    <paragraph>Write your bio here.</paragraph>
+  </section>
+
+  <section name="devices" enabled="false">
+    <title>Devices</title>
+    <meta>~/devices</meta>
+    <paragraph>List the hardware you own here.</paragraph>
+  </section>
+
+  <section name="projects" enabled="false">
+    <title>Projects</title>
+    <meta>~/projects</meta>
+    <empty-note>
+      <paragraph>Will be public soon.</paragraph>
+      <paragraph>More details here.</paragraph>
+    </empty-note>
+  </section>
+
+  <section name="aur" enabled="false">
+    <title>AUR Packaging</title>
+    <meta>~/aur</meta>
+    <paragraph>Packages you maintain go here.</paragraph>
+  </section>
+
+  <section name="contact" enabled="true">
+    <title>Contact</title>
+    <meta>~/contact</meta>
+    <paragraph>Reach out:</paragraph>
+    <list>
+      <item label="Email">you@example.com</item>
+    </list>
+  </section>
+</site>

@@ -1,0 +1,1 @@
+<figure class="media">{% if kind == "video" %}<video controls src="{{ src }}"></video>{% else %}<img src="{{ src }}" alt="{{ alt | default('') }}">{% endif %}{% if slot %}<figcaption>{{ slot | safe }}</figcaption>{% endif %}</figure>

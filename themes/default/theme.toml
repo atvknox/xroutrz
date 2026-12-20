@@ -1,0 +1,15 @@
+name = "default"
+version = "0.3.0"
+description = "Monochrome terminal-style theme with SPA hash routing"
+
+content_schema = "content.rng"
+content_skeleton = "content.skeleton.xml"
+
+supported_sections = [
+    "home",
+    "about",
+    "devices",
+    "projects",
+    "aur",
+    "contact",
+]
