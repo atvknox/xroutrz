@@ -72,6 +72,9 @@ pub fn cmd_init(path: &Path, theme_name: &str) -> Result<()> {
     }
     fs::create_dir_all(path)?;
     fs::create_dir_all(path.join("content"))?;
+    fs::create_dir_all(path.join("content/blogs"))?;
+    fs::create_dir_all(path.join("content/media"))?;
+    fs::create_dir_all(path.join("static"))?;
     fs::create_dir_all(path.join("schemas"))?;
 
     let dest_theme = path.join("themes").join(theme_name);
@@ -216,8 +219,35 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 // build
 // ---------------------------------------------------------------------------
 
+fn copy_static_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let source = entry.path();
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_static_tree(&source, &target)?;
+        } else if file_type.is_file() {
+            if target.exists() {
+                return Err(SsgError::Config(format!(
+                    "Static file {} conflicts with an existing generated file",
+                    target.display()
+                )));
+            }
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_build(project: &Path) -> Result<()> {
     let config = load_config(project)?;
+
+    // Ensure the standard content and static source directories exist.
+    fs::create_dir_all(project.join("content/blogs"))?;
+    fs::create_dir_all(project.join("content/media"))?;
+    fs::create_dir_all(project.join("static"))?;
 
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
     let theme_path = project.join("themes").join(theme_name);
@@ -244,13 +274,13 @@ pub fn cmd_build(project: &Path) -> Result<()> {
     }
 
     // Render extra layouts (layouts/*.html other than default.html) as
-    // dist/<stem>/index.html index pages. The default theme uses this for
+    // dist/<stem>/<stem>.html index pages. The default theme uses this for
     // /blogs/ and /media/.
-    render_extra_layouts(&theme, &config, &templates, &staging)?;
+    render_extra_layouts(project, &theme, &config, &templates, &staging)?;
 
     // Copy theme assets, recursing into subdirectories. The relative path
     // under the assets/ directory is preserved under dist/. So
-    // `themes/default/assets/blogs/manifest.json` becomes
+    // `themes/default/content/blogs/manifest.json` becomes
     // `dist/blogs/manifest.json` — which is what the /blogs/ index page
     // expects and what the feed-panel links resolve to.
     let asset_pipeline = asset::AssetPipeline::new(config.features.asset_fingerprint);
@@ -289,6 +319,12 @@ pub fn cmd_build(project: &Path) -> Result<()> {
             }
             println!("Copied asset: {}", rel.display());
         }
+    }
+
+    let static_dir = project.join("static");
+    if static_dir.is_dir() {
+        copy_static_tree(&static_dir, &staging)?;
+        println!("Copied static files from static/");
     }
 
     publisher.publish()?;
@@ -727,6 +763,11 @@ fn build_page_context(
 
 pub fn cmd_validate(project: &Path) -> Result<()> {
     let config = load_config(project)?;
+
+    // Ensure the standard content and static source directories exist.
+    fs::create_dir_all(project.join("content/blogs"))?;
+    fs::create_dir_all(project.join("content/media"))?;
+    fs::create_dir_all(project.join("static"))?;
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
     let theme_path = project.join("themes").join(theme_name);
     let theme = Theme::load(&theme_path)?;
@@ -787,6 +828,11 @@ pub fn cmd_validate(project: &Path) -> Result<()> {
 
 pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
     let config = load_config(project)?;
+
+    // Ensure the standard content and static source directories exist.
+    fs::create_dir_all(project.join("content/blogs"))?;
+    fs::create_dir_all(project.join("content/media"))?;
+    fs::create_dir_all(project.join("static"))?;
     if !config.features.dev_server {
         return Err(SsgError::FeatureDisabled(
             "dev_server is disabled in xroutrz.toml".into(),
@@ -810,7 +856,7 @@ pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
     let project_abs = project
         .canonicalize()
         .map_err(|e| SsgError::Config(format!("Cannot canonicalize project: {}", e)))?;
-    for sub in ["content", "themes", "schemas"] {
+    for sub in ["content", "themes", "schemas", "static"] {
         let p = project_abs.join(sub);
         if p.exists() {
             watcher
@@ -1026,13 +1072,14 @@ fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Render every layout in the theme directory whose stem is not `default`
-/// as an index page at `dist/<stem>/index.html`. The layout receives the
+/// as an index page at `dist/<stem>/<stem>.html`. The layout receives the
 /// standard site context plus a `manifest` array loaded from
-/// `themes/<name>/assets/<stem>/manifest.json` (empty array if the file is
+/// `themes/<name>/content/<stem>/manifest.json` (empty array if the file is
 /// absent). This is how the default theme provides `/blogs/` and `/media/`
 /// index pages: those layouts live in `themes/default/layouts/` and their
 /// manifests are optional assets the user supplies.
 fn render_extra_layouts(
+    project: &Path,
     theme: &Theme,
     config: &SiteConfig,
     templates: &TemplateEngine,
@@ -1056,11 +1103,11 @@ fn render_extra_layouts(
             continue;
         }
 
-        // Build the manifest from the files in assets/<stem>/ and render
+        // Build the manifest from the files in content/<stem>/ and render
         // them. Blogs are rendered to themed HTML pages; media is copied
         // verbatim. The manifest is written to dist/<stem>/manifest.json
         // for the home feed panels' runtime fetch.
-        let source_dir = theme.assets.join(&stem);
+        let source_dir = project.join("content").join(&stem);
         let manifest = features::build_manifest(
             &source_dir,
             &stem,
@@ -1089,8 +1136,9 @@ fn render_extra_layouts(
         ctx.insert(
             "canonical".into(),
             minijinja::Value::from_safe_string(format!(
-                "{}/{}/",
+                "{}/{}/{}.html",
                 config.base_url.trim_end_matches('/'),
+                stem,
                 stem
             )),
         );
@@ -1109,7 +1157,7 @@ fn render_extra_layouts(
         };
         let out_dir = staging.join(&stem);
         fs::create_dir_all(&out_dir)?;
-        fs::write(out_dir.join("index.html"), final_html)?;
+        fs::write(out_dir.join(format!("{}.html", stem)), final_html)?;
 
         // Write the generated manifest so the home feed panel's fetch()
         // finds it at runtime.

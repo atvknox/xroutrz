@@ -213,7 +213,7 @@ pub fn build_manifest(
             if !text_ext {
                 continue;
             }
-            let content = fs::read_to_string(&path).unwrap_or_default();
+            let content = fs::read_to_string(&path)?;
             let title = extract_title(&content, &ext).unwrap_or_else(|| stem.clone());
             let date = extract_date(&content, &ext)
                 .or_else(|| mtime_iso(&path))
