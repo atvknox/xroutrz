@@ -10,6 +10,10 @@ pub struct TemplateEngine {
 impl TemplateEngine {
     pub fn new(layouts_dir: &Path, components_dir: Option<&Path>) -> Result<Self> {
         let mut env = Environment::new();
+        env.add_global(
+            "generator",
+            Value::from(format!("Xroutrz {}", env!("CARGO_PKG_VERSION"))),
+        );
 
         let layouts = layouts_dir.to_path_buf();
         let components = components_dir.map(|p| p.to_path_buf());

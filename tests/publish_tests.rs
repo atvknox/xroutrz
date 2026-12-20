@@ -20,8 +20,14 @@ fn test_publish_replaces_dist_and_removes_backup() {
     fs::write(publisher.staging_path().join("index.html"), "new").unwrap();
     publisher.publish().unwrap();
 
-    assert_eq!(fs::read_to_string(root.join("dist/index.html")).unwrap(), "new");
-    assert!(!root.join("dist.backup").exists(), "backup must be cleaned up");
+    assert_eq!(
+        fs::read_to_string(root.join("dist/index.html")).unwrap(),
+        "new"
+    );
+    assert!(
+        !root.join("dist.backup").exists(),
+        "backup must be cleaned up"
+    );
     assert!(
         !root.join(".xroutrz-staging").exists(),
         "staging must be gone after publish"
@@ -36,7 +42,10 @@ fn test_publish_refuses_empty_staging_and_keeps_dist() {
     fs::write(root.join("dist/index.html"), "old").unwrap();
 
     let publisher = Publisher::new(&root).unwrap();
-    assert!(publisher.publish().is_err(), "empty staging must be refused");
+    assert!(
+        publisher.publish().is_err(),
+        "empty staging must be refused"
+    );
 
     assert_eq!(
         fs::read_to_string(root.join("dist/index.html")).unwrap(),
