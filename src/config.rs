@@ -86,8 +86,10 @@ impl RoutingMode {
 pub struct Features {
     #[serde(default = "default_true")]
     pub markdown: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub html_minify: bool,
+    #[serde(default = "default_true")]
+    pub format_assets: bool,
     #[serde(default)]
     pub rss: bool,
     #[serde(default)]
@@ -110,7 +112,8 @@ impl Default for Features {
     fn default() -> Self {
         Features {
             markdown: true,
-            html_minify: true,
+            html_minify: false,
+            format_assets: true,
             rss: false,
             sitemap: false,
             search_index: false,
@@ -142,27 +145,88 @@ pub fn load_config(project_root: &Path) -> Result<SiteConfig> {
     Ok(cfg)
 }
 
-/// base_url is placed verbatim (via from_safe_string) into the canonical
-/// <link> and into sitemap/RSS URLs. It must be a well-formed http(s) URL
-/// with no characters that could break out of an HTML attribute or an XML
-/// text node.
+/// `base_url` is inserted into canonical links and generated metadata, so
+/// validate it as a real absolute HTTP(S) URL before it reaches templates or
+/// XML output.
 fn validate_base_url(url: &str) -> Result<()> {
     if url.is_empty() {
         return Err(SsgError::Config("base_url must not be empty".into()));
     }
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(SsgError::Config(format!(
-            "base_url '{}' must start with http:// or https://",
-            url
-        )));
+    if url.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '&' | '\\')
+    }) {
+        return Err(SsgError::Config(
+            "base_url contains whitespace, control characters, or unsafe URL characters".into(),
+        ));
     }
-    for bad in ['"', '\'', '<', '>', '&', ' ', '\n', '\r', '\t'] {
-        if url.contains(bad) {
-            return Err(SsgError::Config(format!(
-                "base_url contains forbidden character {:?}",
-                bad
-            )));
-        }
+
+    let parsed = url::Url::parse(url).map_err(|e| {
+        SsgError::Config(format!(
+            "base_url '{}' is not a valid absolute URL: {}",
+            url, e
+        ))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(SsgError::Config(
+            "base_url must be an absolute http:// or https:// URL with a host".into(),
+        ));
+    }
+    let authority = url
+        .split_once("://")
+        .map(|(_, remainder)| remainder.split('/').next().unwrap_or_default())
+        .unwrap_or_default();
+    if authority.contains('@') || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SsgError::Config(
+            "base_url must not contain credentials".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(SsgError::Config(
+            "base_url must not contain a query string or fragment".into(),
+        ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_base_url;
+
+    #[test]
+    fn accepts_valid_http_and_https_base_urls() {
+        assert!(validate_base_url("https://example.com").is_ok());
+        assert!(validate_base_url("http://localhost:8080/site/").is_ok());
+    }
+
+    #[test]
+    fn html_minification_is_disabled_by_default() {
+        let features: super::Features = toml::from_str("markdown = true").unwrap();
+        assert!(!features.html_minify);
+        assert!(!super::Features::default().html_minify);
+    }
+
+    #[test]
+    fn standalone_css_and_js_assets_are_formatted_by_default() {
+        let features: super::Features = toml::from_str("markdown = true").unwrap();
+        assert!(features.format_assets);
+        assert!(super::Features::default().format_assets);
+    }
+
+    #[test]
+    fn rejects_invalid_or_unsafe_base_urls() {
+        for value in [
+            "",
+            "javascript:alert(1)",
+            "https://",
+            "https://user:pass@example.com",
+            "https://@example.com",
+            "https://example.com/a&b",
+            "https://example.com/?q=x",
+            "https://example.com/#fragment",
+            "https://example.com/with space",
+            "https://example.com/\\evil",
+        ] {
+            assert!(validate_base_url(value).is_err(), "accepted {value:?}");
+        }
+    }
 }

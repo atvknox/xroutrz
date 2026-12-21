@@ -1,38 +1,175 @@
+use crate::config::RoutingMode;
 use crate::content::PageContent;
 use crate::error::{Result, SsgError};
 use crate::render::template::TemplateEngine;
 use serde_json::json;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-/// Emit sitemap.xml listing every page. Called only when `sitemap = true`.
-pub fn generate_sitemap(pages: &[PageContent], base_url: &str, staging: &Path) -> Result<()> {
+/// Normalized content consumed by sitemap, RSS and search-index generation.
+/// `body` is plain text, not rendered HTML or Markdown source.
+#[derive(Debug, Clone)]
+pub struct FeaturePage {
+    pub slug: String,
+    pub is_home: bool,
+    pub title: String,
+    pub description: Option<String>,
+    pub canonical: Option<String>,
+    pub tags: Vec<String>,
+    pub body: String,
+}
+
+impl FeaturePage {
+    pub fn from_rendered_section(
+        slug: &str,
+        title: &str,
+        description: Option<&str>,
+        rendered_html: &str,
+    ) -> Self {
+        Self {
+            slug: slug.to_string(),
+            is_home: slug == "home",
+            title: title.to_string(),
+            description: description.map(str::to_string),
+            canonical: None,
+            tags: Vec::new(),
+            body: strip_html(rendered_html),
+        }
+    }
+
+    pub fn from_page(page: &PageContent, sanitized_html: &str) -> Self {
+        Self {
+            slug: page.slug.clone(),
+            is_home: page.slug == "index",
+            title: page.title.clone(),
+            description: page.description.clone(),
+            canonical: page.canonical.clone(),
+            tags: page.tags.clone(),
+            body: strip_html(sanitized_html),
+        }
+    }
+}
+
+fn resolve_root_relative(base_url: &str, path: &str) -> String {
+    match url::Url::parse(base_url).and_then(|base| base.join(path)) {
+        Ok(absolute) => absolute.to_string(),
+        Err(_) => format!("{}{}", base_url.trim_end_matches('/'), path),
+    }
+}
+
+fn page_url(
+    base_url: &str,
+    slug: &str,
+    is_home: bool,
+    routing: RoutingMode,
+    canonical: Option<&str>,
+) -> String {
+    if let Some(canonical) = canonical.filter(|value| !value.is_empty()) {
+        if canonical.starts_with('/') {
+            return resolve_root_relative(base_url, canonical);
+        }
+        return canonical.to_string();
+    }
+    let base = base_url.trim_end_matches('/');
+    match routing {
+        RoutingMode::Spa => {
+            if is_home {
+                format!("{}/", base)
+            } else {
+                format!("{}/#{}", base, slug)
+            }
+        }
+        RoutingMode::Multi => {
+            if is_home {
+                format!("{}/", base)
+            } else {
+                format!("{}/{}/", base, slug)
+            }
+        }
+    }
+}
+
+fn page_path(slug: &str, is_home: bool, routing: RoutingMode) -> String {
+    match routing {
+        RoutingMode::Spa => {
+            if is_home {
+                "/".to_string()
+            } else {
+                format!("/#{}", slug)
+            }
+        }
+        RoutingMode::Multi => {
+            if is_home {
+                "/".to_string()
+            } else {
+                format!("/{}/", slug)
+            }
+        }
+    }
+}
+
+/// Emit sitemap.xml. An SPA has one crawlable document, while multi-page
+/// output has one URL for each generated page. Per-page canonicals win.
+pub fn generate_sitemap(
+    pages: &[FeaturePage],
+    base_url: &str,
+    routing: RoutingMode,
+    staging: &Path,
+) -> Result<()> {
     let base = base_url.trim_end_matches('/');
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for page in pages {
-        let loc = if page.slug == "index" {
-            format!("{}/", base)
-        } else {
-            format!("{}/{}", base, page.slug)
-        };
+    let mut emitted = HashSet::new();
+    if routing == RoutingMode::Spa {
+        let home_canonical = pages
+            .iter()
+            .find(|page| page.is_home)
+            .and_then(|page| page.canonical.as_deref())
+            .filter(|value| !value.is_empty());
+        let loc = home_canonical
+            .map(|value| {
+                if value.starts_with('/') {
+                    resolve_root_relative(base_url, value)
+                } else {
+                    value.to_string()
+                }
+            })
+            .unwrap_or_else(|| format!("{}/", base));
         xml.push_str("  <url>\n    <loc>");
         xml.push_str(&xml_escape(&loc));
         xml.push_str("</loc>\n  </url>\n");
+    } else {
+        for page in pages {
+            let loc = page_url(
+                base_url,
+                &page.slug,
+                page.is_home,
+                routing,
+                page.canonical.as_deref(),
+            );
+            if emitted.insert(loc.clone()) {
+                xml.push_str("  <url>\n    <loc>");
+                xml.push_str(&xml_escape(&loc));
+                xml.push_str("</loc>\n  </url>\n");
+            }
+        }
     }
     xml.push_str("</urlset>\n");
     fs::write(staging.join("sitemap.xml"), xml)?;
     Ok(())
 }
 
-/// Emit RSS 2.0 feed. Called only when `rss = true`.
+/// Emit RSS 2.0. In SPA mode each item links to its section anchor; in
+/// multi-page mode it links to the page URL. Empty canonical values are ignored.
 pub fn generate_rss(
-    pages: &[PageContent],
+    pages: &[FeaturePage],
     site_title: &str,
     site_description: &str,
     base_url: &str,
+    routing: RoutingMode,
     staging: &Path,
 ) -> Result<()> {
     let base = base_url.trim_end_matches('/');
@@ -48,10 +185,16 @@ pub fn generate_rss(
     ));
 
     for page in pages {
-        if page.slug == "index" {
+        if page.is_home {
             continue;
         }
-        let link = format!("{}/{}", base, page.slug);
+        let link = page_url(
+            base_url,
+            &page.slug,
+            page.is_home,
+            routing,
+            page.canonical.as_deref(),
+        );
         rss.push_str("    <item>\n");
         rss.push_str(&format!(
             "      <title>{}</title>\n",
@@ -59,10 +202,19 @@ pub fn generate_rss(
         ));
         rss.push_str(&format!("      <link>{}</link>\n", xml_escape(&link)));
         rss.push_str(&format!("      <guid>{}</guid>\n", xml_escape(&link)));
-        if let Some(desc) = &page.description {
+        if let Some(desc) = page
+            .description
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
             rss.push_str(&format!(
                 "      <description>{}</description>\n",
                 xml_escape(desc)
+            ));
+        } else if !page.body.is_empty() {
+            rss.push_str(&format!(
+                "      <description>{}</description>\n",
+                xml_escape(&page.body)
             ));
         }
         rss.push_str("    </item>\n");
@@ -72,64 +224,117 @@ pub fn generate_rss(
     Ok(())
 }
 
-/// Emit a minimal JSON search index. Called only when `search_index = true`.
-pub fn generate_search_index(pages: &[PageContent], staging: &Path) -> Result<()> {
-    let mut entries = Vec::new();
-    for page in pages {
-        let url = if page.slug == "index" {
-            "/".to_string()
-        } else {
-            format!("/{}/", page.slug)
-        };
-        let body_text = match &page.body {
-            crate::content::BodyContent::Markdown(s) => strip_md(s),
-            crate::content::BodyContent::HtmlFragment(s) => s.clone(),
-        };
-        entries.push(json!({
-            "title": page.title,
-            "description": page.description,
-            "url": url,
-            "tags": page.tags,
-            "body": body_text,
-        }));
-    }
+/// Emit a minimal JSON search index. Body text is stripped of markup so
+/// clients can search what readers actually see.
+pub fn generate_search_index(
+    pages: &[FeaturePage],
+    routing: RoutingMode,
+    staging: &Path,
+) -> Result<()> {
+    let entries: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            let url = page
+                .canonical
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| page_path(&page.slug, page.is_home, routing));
+            json!({
+                "title": page.title,
+                "description": page.description,
+                "url": url,
+                "tags": page.tags,
+                "body": page.body,
+            })
+        })
+        .collect();
     let serialized = serde_json::to_string(&entries)
         .map_err(|e| SsgError::Config(format!("Search index serialize: {}", e)))?;
     fs::write(staging.join("search-index.json"), serialized)?;
     Ok(())
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+fn strip_html(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for ch in input.chars() {
+        match ch {
+            '<' if !in_tag => {
+                in_tag = true;
+                tag.clear();
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                let name = tag
+                    .trim_start_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches('/');
+                if (tag.starts_with('/')
+                    && matches!(
+                        name,
+                        "p" | "div"
+                            | "section"
+                            | "article"
+                            | "li"
+                            | "ul"
+                            | "ol"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "blockquote"
+                            | "pre"
+                            | "tr"
+                            | "table"
+                    ))
+                    || matches!(name, "br" | "hr")
+                {
+                    output.push(' ');
+                }
+            }
+            _ if in_tag => tag.push(ch),
+            _ => output.push(ch),
+        }
+    }
+    output
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#X27;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// Extremely small Markdown stripper for the search index body: drops
-/// headings, emphasis, links, and code fences. Not a full parser; only
-/// used to produce a searchable plain-text blob.
-fn strip_md(input: &str) -> String {
-    let mut out = String::new();
-    for line in input.lines() {
-        let l = line.trim_start();
-        if l.starts_with('#') {
-            out.push_str(l.trim_start_matches('#').trim());
-            out.push('\n');
-            continue;
+fn xml_escape(s: &str) -> String {
+    let mut escaped = String::with_capacity(s.len());
+    for ch in s.chars().filter(|ch| {
+        matches!(*ch, '\u{9}' | '\u{A}' | '\u{D}')
+            || ('\u{20}'..='\u{D7FF}').contains(ch)
+            || ('\u{E000}'..='\u{FFFD}').contains(ch)
+            || ('\u{10000}'..='\u{10FFFF}').contains(ch)
+    }) {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(ch),
         }
-        if l.starts_with("```") {
-            continue;
-        }
-        let mut cleaned = line.to_string();
-        for marker in ["**", "__", "*", "_", "`"] {
-            cleaned = cleaned.replace(marker, "");
-        }
-        out.push_str(&cleaned);
-        out.push('\n');
     }
-    out.trim().to_string()
+    escaped
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +374,9 @@ pub fn build_manifest(
     author: &str,
     base_url: &str,
     templates: &TemplateEngine,
+    markdown_enabled: bool,
+    syntax_highlight: bool,
+    html_minify: bool,
 ) -> Result<serde_json::Value> {
     let mut entries: Vec<serde_json::Value> = Vec::new();
     if !source_dir.is_dir() {
@@ -221,10 +429,20 @@ pub fn build_manifest(
                 .or_else(|| mtime_iso(&path))
                 .unwrap_or_default();
 
+            if matches!(ext.as_str(), "md") && !markdown_enabled {
+                return Err(SsgError::FeatureDisabled(format!(
+                    "markdown is disabled but blog source '{}' is a Markdown file",
+                    path.display()
+                )));
+            }
+
             let body_html = match ext.as_str() {
                 "html" | "htm" => crate::render::sanitize::sanitize_html(&content)?,
                 "md" => {
-                    let md = crate::render::markdown::render_markdown(&content)?;
+                    let md = crate::render::markdown::render_markdown_with_highlighting(
+                        &content,
+                        syntax_highlight,
+                    )?;
                     crate::render::sanitize::sanitize_html(&md)?
                 }
                 "txt" => {
@@ -271,7 +489,12 @@ pub fn build_manifest(
                 minijinja::Value::from(Vec::<minijinja::Value>::new()),
             );
             let html = templates.render("default.html", &ctx)?;
-            fs::write(out_dir.join(&out_file), html)?;
+            let final_html = if html_minify {
+                crate::minify_html(&html)?
+            } else {
+                crate::render::format::format_html(&html)
+            };
+            fs::write(out_dir.join(&out_file), final_html)?;
 
             entries.push(json!({
                 "title": title,
@@ -452,4 +675,133 @@ fn render_plain_text(content: &str) -> String {
         .map(|paragraph| format!("<p>{}</p>", paragraph))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{generate_rss, generate_search_index, generate_sitemap, FeaturePage};
+    use crate::config::RoutingMode;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "xroutrz-feature-tests-{}-{}",
+            std::process::id(),
+            id
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        path
+    }
+
+    fn sample_pages() -> Vec<FeaturePage> {
+        vec![
+            FeaturePage::from_rendered_section("home", "Home", None, "<p>Welcome</p>"),
+            FeaturePage::from_rendered_section(
+                "about",
+                "About Me",
+                Some("A short profile"),
+                "<p>Hello <strong>world</strong>.</p>",
+            ),
+        ]
+    }
+
+    #[test]
+    fn multi_sitemap_uses_real_trailing_slash_routes() {
+        let dir = temp_dir();
+        generate_sitemap(
+            &sample_pages(),
+            "https://example.com",
+            RoutingMode::Multi,
+            &dir,
+        )
+        .expect("generate sitemap");
+        let xml = fs::read_to_string(dir.join("sitemap.xml")).expect("read sitemap");
+        assert!(xml.contains("https://example.com/"));
+        assert!(xml.contains("https://example.com/about/"));
+        assert!(!xml.contains("https://example.com/about</loc>"));
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn spa_sitemap_is_single_document_and_feed_links_to_sections() {
+        let dir = temp_dir();
+        let pages = sample_pages();
+        generate_sitemap(&pages, "https://example.com", RoutingMode::Spa, &dir)
+            .expect("generate sitemap");
+        generate_rss(
+            &pages,
+            "Site",
+            "Description",
+            "https://example.com",
+            RoutingMode::Spa,
+            &dir,
+        )
+        .expect("generate rss");
+        let sitemap = fs::read_to_string(dir.join("sitemap.xml")).expect("read sitemap");
+        let rss = fs::read_to_string(dir.join("rss.xml")).expect("read rss");
+        assert_eq!(sitemap.matches("<url>").count(), 1);
+        assert!(rss.contains("https://example.com/#about"));
+        assert!(rss.contains("A short profile"));
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn root_relative_canonical_uses_origin_when_base_url_has_path() {
+        let dir = temp_dir();
+        let mut pages = sample_pages();
+        pages[1].canonical = Some("/profile/".into());
+        generate_sitemap(
+            &pages,
+            "https://example.com/site/",
+            RoutingMode::Multi,
+            &dir,
+        )
+        .expect("generate sitemap");
+        let sitemap = fs::read_to_string(dir.join("sitemap.xml")).expect("read sitemap");
+        assert!(sitemap.contains("https://example.com/profile/"));
+        assert!(!sitemap.contains("/site/profile/"));
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn page_search_text_comes_from_rendered_html() {
+        let page = crate::content::PageContent {
+            slug: "about".into(),
+            title: "About".into(),
+            description: None,
+            canonical: None,
+            layout: None,
+            body: crate::content::BodyContent::HtmlFragment(
+                "<script>should not be indexed</script>".into(),
+            ),
+            tags: Vec::new(),
+        };
+        let feature = FeaturePage::from_page(&page, "<p>Visible &amp; searchable</p>");
+        assert_eq!(feature.body, "Visible & searchable");
+    }
+
+    #[test]
+    fn xml_escape_removes_xml_10_forbidden_control_characters() {
+        assert_eq!(super::xml_escape("a\u{1}b & c"), "ab &amp; c");
+    }
+
+    #[test]
+    fn search_index_contains_plain_text_and_spa_anchors() {
+        let dir = temp_dir();
+        generate_search_index(&sample_pages(), RoutingMode::Spa, &dir)
+            .expect("generate search index");
+        let data: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("search-index.json")).expect("read search index"),
+        )
+        .expect("valid JSON");
+        let entries = data.as_array().expect("array index");
+        assert_eq!(entries[1]["url"], "/#about");
+        assert_eq!(entries[1]["body"], "Hello world.");
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
 }
