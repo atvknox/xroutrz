@@ -164,6 +164,7 @@ pub fn render_site_sections(
                 .title
                 .clone()
                 .unwrap_or_else(|| section.name.clone()),
+            description: section.meta.clone(),
             body,
         });
     }
@@ -174,5 +175,6 @@ pub fn render_site_sections(
 pub struct RenderedSection {
     pub slug: String,
     pub title: String,
+    pub description: Option<String>,
     pub body: String,
 }

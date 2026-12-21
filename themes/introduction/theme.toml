@@ -1,0 +1,14 @@
+name = "introduction"
+version = "0.1.0"
+description = "Dark personal website theme adapted from Introduction"
+
+content_schema = "content.rng"
+content_skeleton = "content.skeleton.xml"
+
+supported_sections = [
+    "home",
+    "about",
+    "blog",
+    "projects",
+    "contact",
+]

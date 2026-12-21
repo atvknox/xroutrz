@@ -1,6 +1,6 @@
 use crate::error::{Result, SsgError};
 use crate::validate::validate_xml_content;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct PageContent {
@@ -19,6 +19,39 @@ pub enum BodyContent {
     HtmlFragment(String),
 }
 
+/// Validate a URL/path slug before it is used in an output path or route.
+/// Keeping this alphabet small also avoids URL delimiter and encoding surprises.
+pub fn validate_route_slug(slug: &str) -> Result<()> {
+    let valid = !slug.is_empty()
+        && slug != "."
+        && slug != ".."
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !valid {
+        return Err(SsgError::PathTraversal(format!(
+            "Invalid slug '{}': use only ASCII letters, digits, '-' or '_'",
+            slug
+        )));
+    }
+    Ok(())
+}
+
+/// Reject pages that would overwrite one another during output generation.
+pub fn validate_unique_page_slugs(pages: &[PageContent]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for page in pages {
+        let key = page.slug.to_ascii_lowercase();
+        if !seen.insert(key) {
+            return Err(SsgError::SchemaValidation(format!(
+                "Duplicate page slug '{}'; each page must have a unique slug",
+                page.slug
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A page's `<canonical>` is later handed to templates as pre-escaped HTML, so
 /// it must be validated here. It may be empty, an absolute http(s) URL, or a
 /// root-relative path (`/about/`). Anything else, or any character that could
@@ -27,20 +60,43 @@ fn validate_canonical(url: &str) -> Result<()> {
     if url.is_empty() {
         return Ok(());
     }
-    let allowed_start = url.starts_with("http://")
-        || url.starts_with("https://")
-        || (url.starts_with('/') && !url.starts_with("//"));
-    if !allowed_start {
-        return Err(SsgError::Security(format!(
-            "canonical '{}' must be an http(s) URL or a root-relative path",
-            url
-        )));
-    }
     if url.chars().any(|c| {
-        c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '&' | '\\')
+        c.is_control() || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '&' | '\\')
     }) {
         return Err(SsgError::Security(format!(
             "canonical '{}' contains a forbidden character",
+            url
+        )));
+    }
+
+    if url.starts_with('/') {
+        if url.starts_with("//") {
+            return Err(SsgError::Security(format!(
+                "canonical '{}' must not be protocol-relative",
+                url
+            )));
+        }
+        // Parse as a URL reference to reject malformed percent escapes while
+        // keeping the value root-relative.
+        url::Url::parse(&format!("https://canonical.invalid{}", url))
+            .map_err(|e| SsgError::Security(format!("canonical '{}' is malformed: {}", url, e)))?;
+        return Ok(());
+    }
+
+    let parsed = url::Url::parse(url)
+        .map_err(|e| SsgError::Security(format!("canonical '{}' is malformed: {}", url, e)))?;
+    let authority = url
+        .split_once("://")
+        .map(|(_, remainder)| remainder.split('/').next().unwrap_or_default())
+        .unwrap_or_default();
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || authority.contains('@')
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(SsgError::Security(format!(
+            "canonical '{}' must be an http(s) URL with a host and no credentials, or a root-relative path",
             url
         )));
     }
@@ -66,18 +122,7 @@ pub fn parse_xml_page(xml: &str, schema: &str) -> Result<PageContent> {
         .map(|s| s.to_string())
         .unwrap_or_else(|| "index".to_string());
 
-    if slug.is_empty()
-        || slug.contains('/')
-        || slug.contains('\\')
-        || slug.contains("..")
-        || slug == "."
-        || slug.contains('\0')
-    {
-        return Err(SsgError::PathTraversal(format!(
-            "Invalid slug '{}': must be a single path segment",
-            slug
-        )));
-    }
+    validate_route_slug(&slug)?;
 
     let mut title = String::new();
     let mut description = None;
@@ -186,6 +231,7 @@ impl Element {
 pub struct Section {
     pub name: String,
     pub title: Option<String>,
+    pub meta: Option<String>,
     pub enabled: bool,
     pub children: Vec<Element>,
 }
@@ -248,6 +294,7 @@ pub fn parse_site_xml(
     });
 
     let mut sections = Vec::new();
+    let mut section_names = HashSet::new();
     for section_node in root.children().filter(|n| n.has_tag_name("section")) {
         let name = section_node
             .attribute("name")
@@ -255,6 +302,13 @@ pub fn parse_site_xml(
                 SsgError::SchemaValidation("<section> requires a `name` attribute".into())
             })?
             .to_string();
+        validate_route_slug(&name)?;
+        if !section_names.insert(name.to_ascii_lowercase()) {
+            return Err(SsgError::SchemaValidation(format!(
+                "Duplicate section name/slug '{}' (section names are case-insensitive)",
+                name
+            )));
+        }
 
         if !supported_sections.is_empty() && !supported_sections.contains(&name) {
             return Err(SsgError::SchemaValidation(format!(
@@ -275,6 +329,12 @@ pub fn parse_site_xml(
             .and_then(|n| n.text())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let meta = section_node
+            .children()
+            .find(|n| n.has_tag_name("meta"))
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let mut children = Vec::new();
         for child in section_node.children().filter(|n| n.is_element()) {
@@ -287,6 +347,7 @@ pub fn parse_site_xml(
         sections.push(Section {
             name,
             title,
+            meta,
             enabled,
             children,
         });
@@ -472,4 +533,69 @@ pub fn serialize_element_html(el: &Element) -> String {
     out.push_str(&el.tag);
     out.push('>');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_route_slug, validate_unique_page_slugs, BodyContent, PageContent};
+
+    fn page(slug: &str) -> PageContent {
+        PageContent {
+            slug: slug.to_string(),
+            title: slug.to_string(),
+            description: None,
+            canonical: None,
+            layout: None,
+            body: BodyContent::Markdown(String::new()),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn route_slugs_allow_safe_segments_only() {
+        for slug in ["home", "about-me", "docs_v2", "Page123"] {
+            assert!(validate_route_slug(slug).is_ok(), "rejected {slug:?}");
+        }
+        for slug in [
+            "",
+            ".",
+            "..",
+            "../secret",
+            "a/b",
+            "a\\b",
+            "a?b",
+            "a#b",
+            "two words",
+            "é",
+        ] {
+            assert!(validate_route_slug(slug).is_err(), "accepted {slug:?}");
+        }
+    }
+
+    #[test]
+    fn page_slugs_are_unique_case_insensitively() {
+        assert!(validate_unique_page_slugs(&[page("about"), page("contact")]).is_ok());
+        assert!(validate_unique_page_slugs(&[page("About"), page("about")]).is_err());
+    }
+
+    #[test]
+    fn canonical_urls_reject_credentials_and_accept_http_urls() {
+        assert!(super::validate_canonical("https://example.com/about/?q=1").is_ok());
+        assert!(super::validate_canonical("/about/").is_ok());
+        assert!(super::validate_canonical("https://@example.com/about/").is_err());
+        assert!(super::validate_canonical("//example.com/about/").is_err());
+    }
+
+    #[test]
+    fn structured_section_names_are_unique_case_insensitively() {
+        let xml = r#"<site><title>Test</title>
+            <section name="home"><title>Home</title></section>
+            <section name="HOME"><title>Another home</title></section>
+        </site>"#;
+        let schema = include_str!("../themes/default/content.rng");
+        let supported = vec!["home".to_string(), "HOME".to_string()];
+        let error = super::parse_site_xml(xml, schema, &supported)
+            .expect_err("duplicate section names must be rejected");
+        assert!(error.to_string().contains("Duplicate section"));
+    }
 }

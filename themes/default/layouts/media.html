@@ -1,14 +1,24 @@
 <!DOCTYPE html>
 <html lang="{{ lang | default('en') }}">
-<head>
-<meta charset="UTF-8">
-<meta name="generator" content="{{ generator }}">
-<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
-<meta name="author" content="{{ author }}">
-<meta name="description" content="Media gallery">
-<title>Media - {{ site_title }}</title>
-<link rel="stylesheet" href="/style.css">
-</head>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="generator" content="{{ generator }}">
+    <meta name="xroutrz-theme" content="{{ theme.name }} {{ theme.version }}">
+    <meta property="og:title" content="Media - {{ site_title }}">
+    <meta property="og:type" content="website">
+    <meta property="og:description" content="Media gallery">
+    <meta property="og:url" content="{{ canonical }}">
+    <meta property="og:site_name" content="{{ site_title }}">
+    <link rel="canonical" href="{{ canonical }}">
+    {% if rss_enabled %}
+    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="/rss.xml">
+    {% endif %}
+    <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+    <meta name="author" content="{{ author }}">
+    <meta name="description" content="Media gallery">
+    <title>Media - {{ site_title }}</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
 <body data-routing="{{ routing }}">
 <div id="site" class="ready">
 <header class="topbar">

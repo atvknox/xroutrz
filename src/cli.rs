@@ -11,11 +11,19 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Import an existing static website as an Xroutrz theme
+    Import {
+        /// Directory containing the existing website
+        source: PathBuf,
+        /// Destination theme directory
+        #[arg(long)]
+        theme: PathBuf,
+    },
     /// Initialize a new Xroutrz project
     Init {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Theme to copy into the new project
+        /// Theme name to use for the new project
         #[arg(long, short = 't', default_value = "default")]
         theme: String,
     },

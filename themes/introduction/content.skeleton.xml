@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<site lang="en">
+  <title>Your Name</title>
+  <description>A short description of your personal website.</description>
+
+  <section name="home" enabled="true">
+    <title>Home</title>
+    <home-grid>
+      <hero>
+        <hero_title>Hi, I'm Your Name</hero_title>
+        <hero_sub>A short introduction or tagline.</hero_sub>
+      </hero>
+      <list>
+        <item label="GitHub" href="https://github.com/" external="true">GitHub</item>
+        <item label="LinkedIn" href="https://linkedin.com/" external="true">LinkedIn</item>
+        <item label="Email" href="mailto:you@example.com">Email</item>
+      </list>
+    </home-grid>
+  </section>
+
+  <section name="about" enabled="true">
+    <title>About me</title>
+    <meta>~/about</meta>
+    <avatar src="images/avatar.jpg" alt="Your portrait"/>
+    <paragraph>Write your biography here.</paragraph>
+    <heading level="3">Interests</heading>
+    <paragraph>Describe your interests and hobbies.</paragraph>
+    <heading level="3">Experience</heading>
+    <list>
+      <item label="Previous role">Describe a previous position or experience.</item>
+    </list>
+  </section>
+
+  <section name="blog" enabled="true">
+    <title>Blog</title>
+    <meta>~/blog</meta>
+    <feed-panel kind="blog" href="/blogs/">
+      <title>Latest post</title>
+      <href_label>All posts</href_label>
+      <placeholder>There are no posts yet.</placeholder>
+    </feed-panel>
+  </section>
+
+  <section name="projects" enabled="false">
+    <title>Projects</title>
+    <meta>~/projects</meta>
+    <card-grid>
+      <entry slug="example">
+        <title>Example project</title>
+        <paragraph>A short description of the project.</paragraph>
+        <cta>View project</cta>
+      </entry>
+    </card-grid>
+  </section>
+
+  <section name="contact" enabled="true">
+    <title>Contact</title>
+    <meta>~/contact</meta>
+    <paragraph>Get in touch.</paragraph>
+    <list>
+      <item label="Email" href="mailto:you@example.com">you@example.com</item>
+      <item label="GPG">Your public key fingerprint.</item>
+    </list>
+  </section>
+</site>

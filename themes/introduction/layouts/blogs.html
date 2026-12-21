@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="{{ lang | default('en') }}">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="generator" content="{{ generator }}">
+    <meta name="xroutrz-theme" content="{{ theme.name }} {{ theme.version }}">
+    <meta property="og:title" content="Blog - {{ site_title }}">
+    <meta property="og:type" content="website">
+    <meta property="og:description" content="Blog entries">
+    <meta property="og:url" content="{{ canonical }}">
+    <meta property="og:site_name" content="{{ site_title }}">
+    <link rel="canonical" href="{{ canonical }}">
+    {% if rss_enabled %}
+    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="/rss.xml">
+    {% endif %}
+    <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+    <meta name="author" content="{{ author }}">
+    <meta name="description" content="Blog entries">
+    <title>Blog - {{ site_title }}</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
+    <link rel="stylesheet" href="/style.css">
+  </head>
+<body data-routing="{{ routing }}">
+<div id="site" class="ready">
+<header class="topbar">
+<nav class="nav" aria-label="Primary">
+{% for item in nav %}
+<a href="{{ item.url }}" data-route="{{ item.slug }}" class="{% if item.active %}active{% endif %}">{{ item.title }}</a>
+{% endfor %}
+</nav>
+</header>

@@ -4,7 +4,7 @@ An XML-first static site generator written in Rust (v0.1.0, early-stage).
 
 You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTML component templates. Xroutrz validates your XML against the schema, sanitizes anything that becomes raw HTML, renders it through the theme, and publishes the result to `dist/`.
 
-> **Status:** early software. The security measures below are implemented and covered by the tests listed in [Tests](#tests), but the project has not had an independent security review. On 2026-12-20, `cargo clippy --all-targets -- -D warnings` and `cargo test` (40 tests) were clean, and `cargo audit` reported no advisories for the 166 locked crates (RustSec database of 1,663 advisories). Re-run these yourself; new advisories appear over time. A documented security model is not a verified one: the tests show that specific cases work, not that the whole implementation is secure. See [Known limitations](#known-limitations) before using it with untrusted authors.
+> **Status:** early software. The project has not had an independent security review. Treat the security measures and tests as defense in depth, not as proof that the generator is safe for untrusted themes or authors. Run the test and audit commands with the toolchain and dependency database used for your release. See [Known limitations](#known-limitations) before using it with untrusted authors.
 
 ## Design
 
@@ -19,12 +19,13 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
   - `multi`: one HTML file per section (`dist/<slug>/index.html`).
 - **Sanitization** with [`ammonia`](https://crates.io/crates/ammonia): a tag allowlist, a per-tag attribute allowlist plus a small set of generic attributes (`class`, `id`, `lang`, `title`, `role` and common `aria-*`), and URL schemes limited to `http`, `https` and `mailto`. Event-handler attributes, `style`, `script`, `iframe`, `object`, `embed`, `svg` and `form` are not allowed. Links get `rel="noopener noreferrer"`. After cleaning, a second check fails the build if forbidden strings (`<script`, `javascript:`, `onclick=`, `style=` and similar) remain anywhere in the output, including in plain text.
 - **Templating** with [`minijinja`](https://crates.io/crates/minijinja), HTML-autoescaped by default. Plain values (titles, descriptions, author, attributes, field text) go through autoescaping. Values the engine marks as pre-escaped (`from_safe_string`) are listed under [What is marked safe](#what-is-marked-safe).
-- **Feature flags** in `xroutrz.toml` gate their outputs (see [Configuration](#configuration)). `syntax_highlight` is declared but not implemented, so setting it to `true` fails the build.
+- **Feature flags** in `xroutrz.toml` gate their outputs (see [Configuration](#configuration)). `syntax_highlight` adds escaped token spans to fenced Markdown code blocks; it is a lightweight lexer, not a full compiler-aware highlighter.
 - **Publishing** is staged. A build writes to `.xroutrz-staging/`, and a non-empty staging directory is moved to `dist/` after the previous `dist/` is renamed to `dist.backup`. If the final rename fails, the backup is restored. A *failed* build never touches `dist/`. If the process is killed after `dist/` was moved to `dist.backup` but before the new build was moved into place, the next `build` (or `serve`) restores `dist/` from `dist.backup` automatically before doing anything else.
 
 ## Commands
 
     xroutrz init [path] [--theme <name>]     Create a new project from a theme (default path ".", default theme "default")
+    xroutrz import <source> --theme <dir>   Import an existing static website as a theme
     xroutrz validate [--project <dir>]       Validate content against the active theme's schema
     xroutrz build [--project <dir>]          Build the site to dist/
     xroutrz serve [--project <dir>] [--port] Build, serve dist/, and rebuild when content, themes or schemas change (default port 8080)
@@ -32,7 +33,35 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 
 `--project` defaults to the current directory. `serve` refuses to start when `dev_server = false`.
 
-`init` copies `themes/<name>/` into the new project and generates `content/content.xml` from the theme's `content.skeleton.xml`. The theme directory is searched for next to the binary, in the working directory, and in `$XROUTRZ_THEMES_DIR` (the legacy `$SSG_THEMES_DIR` is also accepted).
+`init` resolves the selected theme and generates `content/content.xml` from its `content.skeleton.xml`. It does not copy the theme into the project. Project-local `themes/<name>/` is checked first; shared themes are searched next to the binary, in the working directory, and in `$XROUTRZ_THEMES_DIR` (the legacy `$SSG_THEMES_DIR` is also accepted).
+
+## Importing an existing website
+
+Use `import` to adapt an existing static website into the directory structure
+Xroutrz expects:
+
+    xroutrz import ./existing-website --theme ./themes/mytheme
+
+The root `index.html` (or `index.htm`) becomes `layouts/default.html`.
+All other files are copied unchanged into `assets/`, preserving their relative
+paths. This includes additional HTML pages, stylesheets, scripts, images, fonts
+and other static files.
+
+The importer deliberately does not turn HTML into XML components or rewrite
+CSS/JavaScript. It escapes MiniJinja template-opening sequences in the imported
+layout so source text such as `{{ ... }}` and `{% ... %}` is emitted literally.
+
+HTML minification is disabled by default, so generated page source remains
+readable. Set `html_minify = true` in the project configuration for smaller,
+minified output. The generated theme has a minimal `content.rng` and
+`content.skeleton.xml`
+because the original page is preserved as a trusted layout rather than moved
+through the content sanitizer. The initial import therefore preserves the
+existing static site; it does not infer an editable XML content model.
+
+Directories commonly used for source-control metadata and dependencies
+(`.git`, `.hg`, `.svn`, `node_modules`, `target` and `.xroutrz-staging`) are
+not copied. Symbolic links are skipped.
 
 ## Configuration
 
@@ -50,21 +79,21 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 
     [features]
     markdown = true
-    html_minify = true
+    html_minify = false
     rss = false
     sitemap = false
     search_index = false
-    syntax_highlight = false # not implemented; true fails the build
+    syntax_highlight = false # highlight fenced Markdown code blocks
     asset_fingerprint = false
     dev_server = true
 
     [theme]
     name = "default"
 
-- `routing` and `[content] model` are independent, and all four combinations are implemented. Automated tests do not yet check the rendered output of each combination (see [Tests](#tests)).
-- `base_url` must start with `http://` or `https://` and must not contain `"`, `'`, `<`, `>`, `&` or whitespace. Anything else is rejected at load time.
+- `routing` and `[content] model` are independent. The routing-aware metadata outputs have regression tests, but the full rendered HTML for all four combinations is not yet covered end-to-end.
+- `base_url` must parse as an absolute HTTP(S) URL with a host. Credentials, query strings, fragments, whitespace, control characters and unsafe delimiters are rejected at load time.
 - `author` appears in `<meta name="author">` and in the default theme's footer.
-- `html_minify` applies to both content models. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) are currently generated only by the `pages` model; with `model = "structured"` these three flags have no effect and no such files are produced. `markdown` is likewise only used by the `pages` model.
+- `html_minify` applies to both content models and defaults to `false`. With minification disabled, Xroutrz formats structural HTML with four-space indentation while preserving inline text, attributes, entities, and the contents of scripts, styles, preformatted blocks, textareas, titles, SVG and MathML. Set it to `true` to minify output instead. The built-in themes emit Xroutrz generator/version, theme/version, canonical and Open Graph metadata. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) work with both content models. In `multi` routing, the sitemap lists each page; in `spa` routing, it lists the single HTML document. RSS and search-index entries link to section anchors in SPA mode. `markdown` is used by the `pages` model and Markdown blog entries; setting it to `false` rejects either kind of Markdown source.
 - `asset_fingerprint` renames copied assets to `name-<8-char sha256>.ext`. It does not rewrite references to them in templates or content, so reference the fingerprinted name yourself.
 
 ## Theme layout
@@ -88,6 +117,8 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 
 Theme loading rejects a missing `theme.toml` and schema references that traverse outside the theme directory.
 
+Theme layouts can use the `generator` global (`Xroutrz <version>`), the `theme.name` and `theme.version` metadata, and the `rss_enabled` boolean. The built-in themes publish these values as generator/theme metadata and include an RSS alternate link only when RSS generation is enabled.
+
 ## Structured content model
 
 The root element is `<site>`:
@@ -103,7 +134,7 @@ The root element is `<site>`:
       </section>
     </site>
 
-- `<section name="X">`: `X` must be in the theme's `supported_sections`. Unknown names are rejected with a readable error. Note that the schema is validated first, so a schema error can appear before the section-name error.
+- `<section name="X">`: `X` must be in the theme's `supported_sections` and must use only ASCII letters, digits, `-` or `_`. Section names are unique case-insensitively because they become URL slugs. They also cannot collide with an extra layout route such as `blogs.html` or `media.html`. Unknown names are rejected with a readable error. Note that the schema is validated first, so a schema error can appear before the section-name error.
 - `enabled="false"` on a section or any element skips it and its subtree. The values `false`, `0` and `no` all disable; anything else (or no attribute) means enabled.
 - `<title>` in a section is the section title (nav and header). `<meta>` is an optional subtitle.
 - The theme's `content.rng` is the authoritative list of allowed elements. The default theme's vocabulary includes `entry`, `card-grid`, `home-grid`, `home-columns`, `feed-panel`, `paragraph`, `heading`, `list`/`item`, `link`, `avatar`, `hero`, `media`, `table`, `empty-note` and `raw-html`.
@@ -131,7 +162,7 @@ The escape hatch for markup the vocabulary cannot express. Its content is serial
       <body><markdown>## About</markdown></body>
     </page>
 
-`<body>` holds `<markdown>` or `<html>`. Markdown is rendered and then sanitized; `<html>` fragments are sanitized. Slugs must be a single path segment (no `/`, `\`, `..` or NUL). This model uses the same XML safety limits and the same sanitizer as the structured model.
+`<body>` holds `<markdown>` or `<html>`. Markdown is rendered and then sanitized; `<html>` fragments are sanitized. Slugs must contain only ASCII letters, digits, `-` or `_`, and must be unique (case-insensitively). This model uses the same XML safety limits and the same sanitizer as the structured model.
 
 ## What is marked safe
 
@@ -141,53 +172,34 @@ Values passed to minijinja with `from_safe_string` skip autoescaping. In this ve
 |---|---|
 | Page and section bodies, `content`, `slot`, `raw` | Output of the sanitizer or of engine-rendered templates |
 | `canonical`, nav `url` | Built from the validated `base_url` and slug |
-| `canonical` (pages model) | The page's `<meta><canonical>` if present. It is validated when the page is parsed: it must be empty, an `http(s)://` URL, or a root-relative path (`/about/`). Protocol-relative values starting with `//` are rejected, as is anything with quotes, `<`, `>`, `&`, backslash, whitespace or control characters. Anything else fails the build. Surrounding whitespace is trimmed. |
+| `canonical` (pages model) | The page's `<meta><canonical>` if present. It is validated when parsed: it must be empty, a valid absolute HTTP(S) URL with a host and no credentials, or a root-relative path (`/about/`). Protocol-relative values and unsafe characters are rejected. Surrounding whitespace is trimmed. |
 
 ## Known limitations
 
 - **Publish is not power-loss-safe.** Process crashes and failed renames are handled (see [Design](#design)). Power loss or a filesystem that does not make renames durable can still leave `dist/` or `dist.backup` in an inconsistent state. Deploy from a copy if downtime matters.
 - **Themes are trusted input.** Sanitization applies to content, not to themes. A theme's layouts and component templates are not sandboxed. They control the generated HTML and can render values without escaping them (for example with the `safe` filter), and the theme's JavaScript and other assets are copied to `dist/` and run in visitors' browsers. Only use themes you have read or trust.
-- **`canonical` is checked by character rules, not parsed as a URL.** The checks prevent breaking out of an HTML attribute and reject `javascript:`, `data:` and `//` values, but they do not verify that an absolute URL has a valid host. Parsing it with a URL library would be a reasonable hardening step; if added, validate the parsed scheme and host, not just that parsing succeeds.
+- **`base_url` and absolute page canonicals are parsed as URLs.** Only absolute HTTP(S) URLs with a host are accepted; credentials are rejected. `base_url` also rejects query strings and fragments. Page canonicals may be valid absolute HTTP(S) URLs or root-relative paths. A `base_url` path prefix is used in generated canonical/feed URLs, but the built-in theme templates still use root-relative asset and navigation paths; subdirectory deployment is therefore not fully supported.
 - **No build isolation.** Xroutrz does not run builds in a sandbox. It reads and writes with the permissions of the user running it. Theme, asset and template loading have path-traversal checks, but treat those as defense in depth, not isolation. Do not run it against projects or themes from untrusted sources, and never with elevated privileges.
-- **Stray theme files are published.** Everything in `themes/<name>/assets/` is copied verbatim into `dist/`, including leftover files such as `*.orig` and `*.bak-layout`. Delete them from the theme before deploying.
+- **Unexpected theme assets can be published.** Files under `themes/<name>/assets/` are generally copied into `dist/`. Common editor backups (`*.orig`, `*.bak`, `*.bak-*`, `*~`, `*.swp`, `*.tmp`) are skipped, but other unintended files are not; review the assets directory before deploying.
 - **Sanitizer strictness.** `id` is allowed on every tag, which permits DOM clobbering by content authors. The post-sanitization string check scans plain text too, so content that merely mentions `onclick=` or `style=` (for example in a code sample) fails the build.
 - **Dev server.** `xroutrz serve` checks the requested path against `dist/` before opening it, so a file swapped for a symlink between the check and the read could be served. This matters only for the local dev server; do not expose it publicly.
 - **Fingerprinting** renames files but does not update references.
-- **`syntax_highlight`** is not implemented and fails the build when enabled.
+- **Syntax highlighting is intentionally lightweight.** It recognizes common token categories in fenced code blocks (keywords, strings, numbers, comments, literals and type-like identifiers). It is not language-complete and does not replace a compiler-aware highlighter.
 - **Escaping style.** minijinja emits `&#x27;` for `'` and `&#x2f;` for `/`. Browsers decode both identically. The engine does not override the escape function, because that would require manual escaping at every insertion point.
 - **Inline elements.** Structured elements are text-only except for the container elements (`table`, `list`, `card-grid`, `home-grid`, `home-columns`, `empty-note`, `entry`). Use `<raw-html>` for inline markup such as `<code>`.
 
 ## Tests
 
+Run the unit and integration tests with:
+
     cargo test
 
-There are three test files.
+The source includes regression tests for:
 
-`tests/security_tests.rs` covers:
+- HTTP(S) `base_url` validation and rejection of malformed, credential-bearing or unsafe URLs
+- Markdown code-block highlighting, optional behavior and HTML escaping
+- URL-safe slugs and duplicate page/section rejection (case-insensitive)
+- Sitemap routing, RSS links and plain-text search-index output
+- Website import path and copy behavior
 
-- XML well-formedness, DTD rejection, oversized input, excessive nesting
-- Schema validation (valid and invalid pages)
-- Sanitization of scripts, iframes, svg, forms, event handlers and `javascript:` URLs
-- The markdown-to-sanitizer boundary and `rel` on links
-- Slug path-traversal rejection and `base_url` injection rejection
-- Pages-model `<canonical>` rejection of attribute-breaking and non-http(s) values, and acceptance of valid ones
-- Minification (pre whitespace, attribute values, comments)
-- Feature-flag defaults
-
-`tests/publish_tests.rs` covers:
-
-- Publishing replaces `dist/` and leaves no backup or staging directory
-- An empty build is refused and the existing `dist/` is kept
-- Restoring `dist/` from `dist.backup` after an interrupted publish, and not touching the backup when `dist/` exists
-- `clean` removing `dist/`, staging and backup
-
-`tests/structured_tests.rs` covers:
-
-- Structured parsing and unknown-section rejection
-- Empty-title rejection
-- `enabled="false"` on sections and elements
-- Field and slot rendering
-- `raw-html` sanitization with nested elements
-- Theme loading (missing `theme.toml`, schema path traversal)
-
-**Not covered by tests:** restoring the backup when the final rename itself fails, routing-mode output, feature flags producing or omitting outputs, `syntax_highlight` failing the build, `init` and theme lookup, and the dev server's path check. Treat these as unverified until tests exist.
+Run `cargo clippy --all-targets -- -D warnings` as an additional static check. Tests should be rerun with the toolchain and dependency versions used for release builds.

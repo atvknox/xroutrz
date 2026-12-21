@@ -212,10 +212,10 @@ fn test_minify_removes_comments() {
 }
 
 #[test]
-fn test_features_default_has_minify_on_and_rss_off() {
+fn test_features_default_has_minify_off_and_rss_off() {
     let f = xroutrz::config::Features::default();
     assert!(f.markdown, "markdown on by default");
-    assert!(f.html_minify, "html_minify on by default");
+    assert!(!f.html_minify, "html_minify off by default");
     assert!(f.dev_server, "dev_server on by default");
     assert!(!f.rss, "rss off by default");
     assert!(!f.sitemap, "sitemap off by default");

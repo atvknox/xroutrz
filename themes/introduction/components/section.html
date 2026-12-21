@@ -1,0 +1,1 @@
+{% if slug == "home" %}{{ slot | safe }}{% else %}<div class="page-panel prose"><div class="page-header"><h2>{{ title }}</h2>{% if meta %}<span class="meta">{{ meta }}</span>{% endif %}</div>{{ slot | safe }}</div>{% endif %}

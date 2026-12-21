@@ -5,11 +5,15 @@ use std::path::Path;
 
 pub struct AssetPipeline {
     pub fingerprint: bool,
+    pub format_assets: bool,
 }
 
 impl AssetPipeline {
-    pub fn new(fingerprint: bool) -> Self {
-        AssetPipeline { fingerprint }
+    pub fn new(fingerprint: bool, format_assets: bool) -> Self {
+        AssetPipeline {
+            fingerprint,
+            format_assets,
+        }
     }
 
     pub fn process_asset(
@@ -37,7 +41,13 @@ impl AssetPipeline {
             )));
         }
 
-        let data = fs::read(&canonical)?;
+        let source_data = fs::read(&canonical)?;
+        let data = if self.format_assets {
+            crate::render::format::format_asset_bytes(&canonical, &source_data)
+                .unwrap_or(source_data)
+        } else {
+            source_data
+        };
 
         let filename = if self.fingerprint {
             let mut hasher = Sha256::new();
