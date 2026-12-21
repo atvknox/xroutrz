@@ -22,7 +22,7 @@
         const skip =
             navigation?.type === 'back_forward' ||
             (navigation?.type === 'navigate' &&
-             destination === location.href);
+             destination === '1');
 
         if (skip) {
             document.documentElement.classList.add('ssg-skip-boot');
@@ -45,7 +45,7 @@
                 (target.pathname === location.pathname &&
                  target.search === location.search)) return;
 
-            sessionStorage.setItem(key, target.href);
+            sessionStorage.setItem(key, '1');
         });
     } catch {
         // Storage unavailable: play the loader normally.

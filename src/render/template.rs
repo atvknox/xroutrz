@@ -1,4 +1,5 @@
 use crate::error::{Result, SsgError};
+use crate::theme::ThemeMeta;
 use minijinja::{Environment, Value};
 use serde::Serialize;
 use std::path::Path;
@@ -8,12 +9,17 @@ pub struct TemplateEngine {
 }
 
 impl TemplateEngine {
-    pub fn new(layouts_dir: &Path, components_dir: Option<&Path>) -> Result<Self> {
+    pub fn new(
+        layouts_dir: &Path,
+        components_dir: Option<&Path>,
+        theme: &ThemeMeta,
+    ) -> Result<Self> {
         let mut env = Environment::new();
         env.add_global(
             "generator",
             Value::from(format!("Xroutrz {}", env!("CARGO_PKG_VERSION"))),
         );
+        env.add_global("theme", Value::from_serialize(theme));
 
         let layouts = layouts_dir.to_path_buf();
         let components = components_dir.map(|p| p.to_path_buf());

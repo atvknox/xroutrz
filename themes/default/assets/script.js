@@ -85,18 +85,18 @@ if (skipBoot) {
     }
 }
 
-// Hash routing
-const validRoutes = [
-    'home', 'about', 'devices', 'projects',
-    'playground', 'aur', 'contact'
-];
+// Hash routing — routes come from generated sections.
+const allViews = document.querySelectorAll('.view[id^="view-"]');
+
+const validRoutes = Array.from(allViews, view =>
+    view.id.slice('view-'.length)
+);
 
 const navItems = document.querySelectorAll('.nav a[data-route]');
-const allViews = document.querySelectorAll('.view');
 
 function showPage(routeName) {
     if (!validRoutes.includes(routeName)) {
-        routeName = 'home';
+        routeName = validRoutes.includes('home') ? 'home' : validRoutes[0];
     }
 
     allViews.forEach(view => {
@@ -117,7 +117,7 @@ function showPage(routeName) {
 }
 
 function getCurrentRoute() {
-    const hash = window.location.hash.replace('#', '').toLowerCase();
+    const hash = window.location.hash.slice(1).toLowerCase();
     return validRoutes.includes(hash) ? hash : 'home';
 }
 

@@ -103,8 +103,8 @@ fn test_structured_renders_fields_and_slot() {
 
     let theme_dir = std::path::Path::new(THEME_DIR);
     let theme = Theme::load(theme_dir).expect("theme loads");
-    let templates =
-        TemplateEngine::new(&theme.layouts, Some(&theme.components)).expect("templates load");
+    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components), &theme.meta)
+        .expect("templates load");
 
     let rendered = render_site_sections(&site, &templates, "spa").expect("renders");
     assert_eq!(rendered.len(), 1);
@@ -152,8 +152,8 @@ fn test_structured_element_enabled_false_skipped() {
     let site = parse_site_xml(xml, SCHEMA, &supported).expect("valid site");
     let theme_dir = std::path::Path::new(THEME_DIR);
     let theme = Theme::load(theme_dir).expect("theme loads");
-    let templates =
-        TemplateEngine::new(&theme.layouts, Some(&theme.components)).expect("templates load");
+    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components), &theme.meta)
+        .expect("templates load");
     let rendered = render_site_sections(&site, &templates, "multi").expect("renders");
     let body = &rendered[0].body;
     assert!(
@@ -179,8 +179,8 @@ fn test_raw_html_sanitized_and_nested_elements_preserved() {
     let site = parse_site_xml(xml, SCHEMA, &supported).expect("valid site");
     let theme_dir = std::path::Path::new(THEME_DIR);
     let theme = Theme::load(theme_dir).expect("theme loads");
-    let templates =
-        TemplateEngine::new(&theme.layouts, Some(&theme.components)).expect("templates load");
+    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components), &theme.meta)
+        .expect("templates load");
     let rendered = render_site_sections(&site, &templates, "multi").expect("renders");
     let body = &rendered[0].body;
     assert!(

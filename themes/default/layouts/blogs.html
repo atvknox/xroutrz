@@ -10,32 +10,12 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body data-routing="{{ routing }}">
 <div id="site" class="ready">
-<header class="topbar"><nav class="nav" aria-label="Primary"><a href="/">home</a><a href="/about/">about</a><a href="/blogs/blogs.html">blog</a><a href="/media/">media</a></nav></header>
-<main class="wrap">
-<div class="page-panel prose">
-<div class="page-header"><h2>Blog</h2><span class="meta">~/blogs</span></div>
-{% if manifest and manifest | length > 0 %}
-<div class="blog-list">
-{% for item in manifest %}
-<a class="blog-entry" href="/blogs/{{ item.file | default('') }}">
-<h3>{{ item.title | default('Untitled') }}</h3>
-<div class="entry-meta">{{ item.date | default('') }}</div>
-<p>{{ item.excerpt | default('') }}</p>
-</a>
+<header class="topbar">
+<nav class="nav" aria-label="Primary">
+{% for item in nav %}
+<a href="{{ item.url }}" data-route="{{ item.slug }}" class="{% if item.active %}active{% endif %}">{{ item.title }}</a>
 {% endfor %}
-</div>
-{% else %}
-<div class="empty-note">
-<p>No blog entries yet.</p>
-<p>Drop .txt or .html files into <code>content/blogs/</code>.</p>
-</div>
-{% endif %}
-</div>
-</main>
-<footer><div>© 2026 {{ author }}</div><div>Last updated: December 2026</div></footer>
-</div>
-<script src="/script.js"></script>
-</body>
-</html>
+</nav>
+</header>

@@ -61,6 +61,9 @@ fn render_element(el: &Element, templates: &TemplateEngine, routing: &str) -> Re
     let mut field_ctx: BTreeMap<String, Value> = BTreeMap::new();
     let mut slot_children: Vec<&Element> = Vec::new();
     for child in &el.children {
+        if !child.is_enabled() {
+            continue;
+        }
         let child_component = format!("{}.html", child.tag);
         if !templates.has_template(&child_component) && child.children.is_empty() {
             // Field.
@@ -108,6 +111,9 @@ pub fn render_section(
     let mut field_ctx: BTreeMap<String, Value> = BTreeMap::new();
     let mut slot_children: Vec<&Element> = Vec::new();
     for child in &section.children {
+        if !child.is_enabled() {
+            continue;
+        }
         let child_component = format!("{}.html", child.tag);
         if !templates.has_template(&child_component) && child.children.is_empty() {
             field_ctx.insert(child.tag.clone(), Value::from(child.text.clone()));

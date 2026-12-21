@@ -1,9 +1,9 @@
 use crate::error::{Result, SsgError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Theme metadata, loaded from `theme.toml` inside the theme directory.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ThemeMeta {
     pub name: String,
     #[serde(default)]

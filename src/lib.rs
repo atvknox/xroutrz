@@ -1,3 +1,4 @@
+use include_dir::{include_dir, Dir};
 pub mod asset;
 pub mod cli;
 pub mod config;
@@ -48,7 +49,7 @@ pub fn run() -> i32 {
 
 pub fn cmd_init(path: &Path, theme_name: &str) -> Result<()> {
     let themes_src = locate_themes_dir()?;
-    let theme_src = themes_src.join(theme_name);
+    let theme_src = resolve_theme_dir(path, theme_name)?;
     if !theme_src.is_dir() {
         let available = list_themes(&themes_src).unwrap_or_else(|_| "(none)".to_string());
         return Err(SsgError::Config(format!(
@@ -76,9 +77,6 @@ pub fn cmd_init(path: &Path, theme_name: &str) -> Result<()> {
     fs::create_dir_all(path.join("content/media"))?;
     fs::create_dir_all(path.join("static"))?;
     fs::create_dir_all(path.join("schemas"))?;
-
-    let dest_theme = path.join("themes").join(theme_name);
-    copy_dir_all(&theme_src, &dest_theme)?;
 
     // Built-in per-page schema, used by the compatibility model.
     let pages_schema = include_str!("../schemas/pages.rng");
@@ -138,7 +136,73 @@ name = "{name}"
 ///   1. `<exe_dir>/themes/`
 ///   2. `<exe_dir>/../themes/`
 ///   3. `<cwd>/themes/` (run from the Xroutrz source tree)
+fn resolve_theme_dir(project: &std::path::Path, theme_name: &str) -> Result<std::path::PathBuf> {
+    let name = std::path::Path::new(theme_name);
+
+    if !matches!(
+        name.components().next(),
+        Some(std::path::Component::Normal(_))
+    ) || name.components().count() != 1
+    {
+        return Err(SsgError::Config(format!(
+            "Invalid theme name: {}",
+            theme_name
+        )));
+    }
+
+    // Prefer a theme explicitly supplied by the website project.
+    let local = project.join("themes").join(name);
+    if local.is_dir() {
+        return Ok(local);
+    }
+
+    // Otherwise use the shared Xroutrz themes directory.
+    let shared = locate_themes_dir()?;
+    let shared_theme = shared.join(name);
+
+    if shared_theme.is_dir() {
+        return Ok(shared_theme);
+    }
+
+    Err(SsgError::Config(format!(
+        "Theme '{}' was not found. Checked '{}' and '{}'.",
+        theme_name,
+        local.display(),
+        shared_theme.display()
+    )))
+}
+
+static EMBEDDED_THEMES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/themes");
+
 fn locate_themes_dir() -> Result<PathBuf> {
+    match locate_external_themes_dir() {
+        Ok(path) => Ok(path),
+        Err(_) => embedded_themes_dir(),
+    }
+}
+
+fn embedded_themes_dir() -> Result<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+
+    let root = cache
+        .join("xroutrz")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("themes");
+
+    if !root.join("default").join("theme.toml").is_file() {
+        fs::create_dir_all(&root)?;
+        EMBEDDED_THEMES
+            .extract(&root)
+            .map_err(|e| SsgError::Config(format!("Cannot extract embedded themes: {}", e)))?;
+    }
+
+    Ok(root)
+}
+
+fn locate_external_themes_dir() -> Result<PathBuf> {
     // 1. Walk up from the executable location. This catches:
     //    - <install>/xroutrz + <install>/themes/
     //    - <repo>/target/release/xroutrz + <repo>/themes/  (dev build)
@@ -177,8 +241,9 @@ fn locate_themes_dir() -> Result<PathBuf> {
     }
     Err(SsgError::Config(
         "Cannot locate a themes/ directory. Tried walking up from the binary, \
-         the current directory, and $XROUTRZ_THEMES_DIR (or legacy SSG_THEMES_DIR). Place themes/ next to the \
-         binary, run from the Xroutrz source tree, or set XROUTRZ_THEMES_DIR (or legacy SSG_THEMES_DIR)."
+         the current directory, and $XROUTRZ_THEMES_DIR (or legacy SSG_THEMES_DIR). \
+         Place themes/ next to the binary, run from the Xroutrz source tree, \
+         or set the environment variable."
             .into(),
     ))
 }
@@ -195,24 +260,6 @@ fn list_themes(dir: &Path) -> Result<String> {
     }
     names.sort();
     Ok(names.join(", "))
-}
-
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_all(&src_path, &dst_path)?;
-        } else if ty.is_file() {
-            fs::copy(&src_path, &dst_path)?;
-        }
-        // Symlinks are skipped. A theme with symlinks is unusual and would
-        // introduce an escape vector if followed.
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -250,13 +297,13 @@ pub fn cmd_build(project: &Path) -> Result<()> {
     fs::create_dir_all(project.join("static"))?;
 
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
-    let theme_path = project.join("themes").join(theme_name);
+    let theme_path = resolve_theme_dir(project, theme_name)?;
     let theme = Theme::load(&theme_path)?;
 
     let publisher = Publisher::new(project)?;
     let staging = publisher.staging_path().to_path_buf();
 
-    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components))?;
+    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components), &theme.meta)?;
 
     if config.features.syntax_highlight {
         return Err(SsgError::FeatureDisabled(
@@ -306,6 +353,21 @@ pub fn cmd_build(project: &Path) -> Result<()> {
             let first_component = rel.components().next().and_then(|c| c.as_os_str().to_str());
             if matches!(first_component, Some("blogs") | Some("media")) {
                 continue;
+            }
+            // Skip editor backup files (*.orig, *.bak, *.bak-*, *~, *.swp, *.tmp).
+            // These are created by editors and diff tools, not part of the
+            // theme. Publishing them is a footgun: the site's file listing
+            // shows "style.css.orig" and similar.
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                if name.ends_with(".orig")
+                    || name.ends_with(".bak")
+                    || name.ends_with("~")
+                    || name.ends_with(".swp")
+                    || name.ends_with(".tmp")
+                    || name.contains(".bak-")
+                {
+                    continue;
+                }
             }
 
             let dest = staging.join(&rel);
@@ -360,6 +422,12 @@ fn build_structured(
             "content.xml produced no enabled sections".into(),
         ));
     }
+
+    let extra_sections = if matches!(&config.routing, RoutingMode::Spa) {
+        render_extra_layout_sections(project, theme, config, templates, staging)?
+    } else {
+        Vec::new()
+    };
 
     match config.routing {
         RoutingMode::Multi => {
@@ -452,7 +520,7 @@ fn build_structured(
             );
             ctx.insert("routing".into(), minijinja::Value::from("spa"));
 
-            let sections: Vec<minijinja::Value> = rendered
+            let mut sections: Vec<minijinja::Value> = rendered
                 .iter()
                 .map(|s| {
                     let mut m: BTreeMap<String, minijinja::Value> = BTreeMap::new();
@@ -466,11 +534,26 @@ fn build_structured(
                     minijinja::Value::from_serialize(&m)
                 })
                 .collect();
+
+            for (slug, body) in &extra_sections {
+                let mut m: BTreeMap<String, minijinja::Value> = BTreeMap::new();
+                m.insert("slug".into(), minijinja::Value::from(slug.clone()));
+                m.insert("title".into(), minijinja::Value::from(slug.clone()));
+                m.insert(
+                    "body".into(),
+                    minijinja::Value::from_safe_string(body.clone()),
+                );
+                m.insert("active".into(), minijinja::Value::from(false));
+                sections.push(minijinja::Value::from_serialize(&m));
+            }
+
             ctx.insert("sections".into(), minijinja::Value::from(sections));
-            ctx.insert(
-                "nav".into(),
-                minijinja::Value::from(make_nav(&rendered, "home", RoutingMode::Spa)),
-            );
+
+            // Blogs and media are reached through the homepage feed panels
+            // (which link to #blogs / #media in SPA mode), not the topbar.
+            // The topbar nav contains only the content.xml sections.
+            let nav = make_nav(&rendered, "home", RoutingMode::Spa);
+            ctx.insert("nav".into(), minijinja::Value::from(nav));
 
             let html = templates.render("default.html", &ctx)?;
             let final_html = if config.features.html_minify {
@@ -484,7 +567,7 @@ fn build_structured(
 
     println!(
         "Built {} section(s) (structured content) to dist/",
-        rendered.len()
+        rendered.len() + extra_sections.len()
     );
     Ok(())
 }
@@ -523,7 +606,7 @@ fn make_nav(
 fn build_pages(
     project: &Path,
     config: &SiteConfig,
-    _theme: &Theme,
+    theme: &Theme,
     templates: &TemplateEngine,
     staging: &Path,
 ) -> Result<()> {
@@ -562,6 +645,12 @@ fn build_pages(
             "markdown is disabled but at least one page uses <markdown>".into(),
         ));
     }
+
+    let extra_sections = if matches!(&config.routing, RoutingMode::Spa) {
+        render_extra_layout_sections(project, theme, config, templates, staging)?
+    } else {
+        Vec::new()
+    };
 
     let mut rendered_bodies: HashMap<String, String> = HashMap::new();
     for page in &pages {
@@ -616,6 +705,26 @@ fn build_pages(
                 );
                 nav.push(minijinja::Value::from_serialize(&n));
             }
+
+            for (slug, body) in &extra_sections {
+                let mut section: BTreeMap<String, minijinja::Value> = BTreeMap::new();
+                section.insert("slug".into(), minijinja::Value::from(slug.clone()));
+                section.insert("title".into(), minijinja::Value::from(slug.clone()));
+                section.insert(
+                    "body".into(),
+                    minijinja::Value::from_safe_string(body.clone()),
+                );
+                section.insert("active".into(), minijinja::Value::from(false));
+                sections.push(minijinja::Value::from_serialize(&section));
+
+                let mut item: BTreeMap<String, minijinja::Value> = BTreeMap::new();
+                item.insert("slug".into(), minijinja::Value::from(slug.clone()));
+                item.insert("title".into(), minijinja::Value::from(slug.clone()));
+                item.insert("url".into(), minijinja::Value::from(format!("#{}", slug)));
+                item.insert("active".into(), minijinja::Value::from(false));
+                nav.push(minijinja::Value::from_serialize(&item));
+            }
+
             let index_page = pages
                 .iter()
                 .find(|p| p.slug == "index")
@@ -764,12 +873,8 @@ fn build_page_context(
 pub fn cmd_validate(project: &Path) -> Result<()> {
     let config = load_config(project)?;
 
-    // Ensure the standard content and static source directories exist.
-    fs::create_dir_all(project.join("content/blogs"))?;
-    fs::create_dir_all(project.join("content/media"))?;
-    fs::create_dir_all(project.join("static"))?;
     let theme_name = config.theme.name.as_deref().unwrap_or("default");
-    let theme_path = project.join("themes").join(theme_name);
+    let theme_path = resolve_theme_dir(project, theme_name)?;
     let theme = Theme::load(&theme_path)?;
 
     match config.content.model {
@@ -829,10 +934,6 @@ pub fn cmd_validate(project: &Path) -> Result<()> {
 pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
     let config = load_config(project)?;
 
-    // Ensure the standard content and static source directories exist.
-    fs::create_dir_all(project.join("content/blogs"))?;
-    fs::create_dir_all(project.join("content/media"))?;
-    fs::create_dir_all(project.join("static"))?;
     if !config.features.dev_server {
         return Err(SsgError::FeatureDisabled(
             "dev_server is disabled in xroutrz.toml".into(),
@@ -885,11 +986,17 @@ pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
 
     for request in server.incoming_requests() {
         let url = request.url().trim_start_matches('/');
-        let file_path = if url.is_empty() {
+        let mut file_path = if url.is_empty() {
             dist_dir.join("index.html")
         } else {
             dist_dir.join(url)
         };
+        // Directory index: /about/ and /about both resolve to
+        // dist/about/index.html. The nav links use trailing slashes, so
+        // without this the dev server 404s on every multi-page link.
+        if file_path.is_dir() {
+            file_path = file_path.join("index.html");
+        }
 
         let canonical_dist = dist_dir.canonicalize().unwrap_or_else(|_| dist_dir.clone());
         let canonical_file = file_path
@@ -1071,13 +1178,99 @@ fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
 // minify
 // ---------------------------------------------------------------------------
 
+/// Generate the same site navigation for extra layouts that the main
+/// layouts receive, respecting the configured routing mode.
+fn make_extra_layout_nav(
+    project: &Path,
+    theme: &Theme,
+    config: &SiteConfig,
+    templates: &TemplateEngine,
+) -> Result<Vec<minijinja::Value>> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+
+    match &config.content.model {
+        ContentModel::Structured => {
+            let content_path = project.join("content").join("content.xml");
+            let xml = fs::read_to_string(&content_path).map_err(|e| {
+                SsgError::Config(format!("Cannot read {}: {}", content_path.display(), e))
+            })?;
+
+            let schema = theme.schema_text()?;
+            let site = content::parse_site_xml(&xml, &schema, &theme.meta.supported_sections)?;
+
+            let routing = config.routing.as_str();
+            let rendered = render::component::render_site_sections(&site, templates, routing)?;
+
+            entries.extend(
+                rendered
+                    .iter()
+                    .map(|section| (section.slug.clone(), section.slug.clone())),
+            );
+        }
+
+        ContentModel::Pages => {
+            let schema_path = project.join("schemas/pages.rng");
+            let schema = fs::read_to_string(&schema_path)
+                .map_err(|e| SsgError::Config(format!("Cannot read schema: {}", e)))?;
+
+            let content_dir = project.join("content");
+            let mut pages = Vec::new();
+
+            for entry in walkdir::WalkDir::new(&content_dir)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                let path = entry.path();
+
+                if path.extension().and_then(|s| s.to_str()) != Some("xml")
+                    || path.file_name().and_then(|s| s.to_str()) == Some("content.xml")
+                {
+                    continue;
+                }
+
+                let xml = fs::read_to_string(path)?;
+                pages.push(parse_xml_page(&xml, &schema)?);
+            }
+
+            pages.sort_by(|a, b| a.slug.cmp(&b.slug));
+
+            entries.extend(
+                pages
+                    .iter()
+                    .map(|page| (page.slug.clone(), page.title.clone())),
+            );
+        }
+    }
+
+    let nav = entries
+        .into_iter()
+        .map(|(slug, title)| {
+            let url = match config.routing {
+                RoutingMode::Spa => format!("/#{}", slug),
+                RoutingMode::Multi => {
+                    if slug == "home" || slug == "index" {
+                        "/".to_string()
+                    } else {
+                        format!("/{}/", slug)
+                    }
+                }
+            };
+
+            let mut item: BTreeMap<String, minijinja::Value> = BTreeMap::new();
+            item.insert("slug".into(), minijinja::Value::from(slug));
+            item.insert("title".into(), minijinja::Value::from(title));
+            item.insert("url".into(), minijinja::Value::from_safe_string(url));
+            item.insert("active".into(), minijinja::Value::from(false));
+
+            minijinja::Value::from_serialize(&item)
+        })
+        .collect();
+
+    Ok(nav)
+}
+
 /// Render every layout in the theme directory whose stem is not `default`
-/// as an index page at `dist/<stem>/<stem>.html`. The layout receives the
-/// standard site context plus a `manifest` array loaded from
-/// `themes/<name>/content/<stem>/manifest.json` (empty array if the file is
-/// absent). This is how the default theme provides `/blogs/` and `/media/`
-/// index pages: those layouts live in `themes/default/layouts/` and their
-/// manifests are optional assets the user supplies.
+/// as an index page at `dist/<stem>/<stem>.html`.
 fn render_extra_layouts(
     project: &Path,
     theme: &Theme,
@@ -1085,28 +1278,134 @@ fn render_extra_layouts(
     templates: &TemplateEngine,
     staging: &Path,
 ) -> Result<()> {
+    // SPA builds render extra layouts as sections inside the main shell.
+    // Their manifests and media assets are generated by
+    // render_extra_layout_sections() during the SPA build path.
+    if matches!(&config.routing, RoutingMode::Spa) {
+        return Ok(());
+    }
+
     let layout_dir = &theme.layouts;
+
     if !layout_dir.is_dir() {
         return Ok(());
     }
+
+    let nav = make_extra_layout_nav(project, theme, config, templates)?;
+
     for entry in fs::read_dir(layout_dir)? {
         let entry = entry?;
         let path = entry.path();
+
         if path.extension().and_then(|s| s.to_str()) != Some("html") {
             continue;
         }
+
         let stem = match path.file_stem().and_then(|s| s.to_str()) {
             Some(s) => s.to_string(),
             None => continue,
         };
+
         if stem == "default" {
             continue;
         }
 
-        // Build the manifest from the files in content/<stem>/ and render
-        // them. Blogs are rendered to themed HTML pages; media is copied
-        // verbatim. The manifest is written to dist/<stem>/manifest.json
-        // for the home feed panels' runtime fetch.
+        let source_dir = project.join("content").join(&stem);
+        let manifest = features::build_manifest(
+            &source_dir,
+            &stem,
+            staging,
+            &config.title,
+            &config.description,
+            &config.author,
+            &config.base_url,
+            templates,
+        )?;
+
+        let mut ctx: HashMap<String, minijinja::Value> = HashMap::new();
+
+        ctx.insert(
+            "site_title".into(),
+            minijinja::Value::from(config.title.clone()),
+        );
+        ctx.insert(
+            "site_description".into(),
+            minijinja::Value::from(config.description.clone()),
+        );
+        ctx.insert(
+            "author".into(),
+            minijinja::Value::from(config.author.clone()),
+        );
+        ctx.insert("lang".into(), minijinja::Value::from("en"));
+        ctx.insert(
+            "canonical".into(),
+            minijinja::Value::from_safe_string(format!(
+                "{}/{}/",
+                config.base_url.trim_end_matches('/'),
+                stem
+            )),
+        );
+        ctx.insert(
+            "routing".into(),
+            minijinja::Value::from(config.routing.as_str()),
+        );
+        ctx.insert("nav".into(), minijinja::Value::from(nav.clone()));
+        ctx.insert(
+            "manifest".into(),
+            minijinja::Value::from_serialize(&manifest),
+        );
+
+        let layout_name = format!("{}.html", stem);
+        let html = templates.render(&layout_name, &ctx)?;
+
+        let final_html = if config.features.html_minify {
+            minify_html(&html)?
+        } else {
+            html
+        };
+
+        let out_dir = staging.join(&stem);
+        fs::create_dir_all(&out_dir)?;
+        fs::write(out_dir.join("index.html"), final_html)?;
+
+        let manifest_text = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| SsgError::Config(format!("manifest serialize: {}", e)))?;
+
+        fs::write(out_dir.join("manifest.json"), manifest_text)?;
+    }
+
+    Ok(())
+}
+
+/// Render extra layouts as content sections for the SPA shell.
+/// The theme layout remains responsible for its markup; only its <main>
+/// element is inserted into the shared default.html document.
+fn render_extra_layout_sections(
+    project: &Path,
+    theme: &Theme,
+    config: &SiteConfig,
+    templates: &TemplateEngine,
+    staging: &Path,
+) -> Result<Vec<(String, String)>> {
+    let layout_dir = &theme.layouts;
+    if !layout_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let nav = make_extra_layout_nav(project, theme, config, templates)?;
+    let mut sections = Vec::new();
+
+    for entry in fs::read_dir(layout_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("html") {
+            continue;
+        }
+
+        let stem = match path.file_stem().and_then(|s| s.to_str()) {
+            Some("default") | None => continue,
+            Some(stem) => stem.to_string(),
+        };
+
         let source_dir = project.join("content").join(&stem);
         let manifest = features::build_manifest(
             &source_dir,
@@ -1136,13 +1435,13 @@ fn render_extra_layouts(
         ctx.insert(
             "canonical".into(),
             minijinja::Value::from_safe_string(format!(
-                "{}/{}/{}.html",
+                "{}/#{}",
                 config.base_url.trim_end_matches('/'),
-                stem,
                 stem
             )),
         );
-        ctx.insert("routing".into(), minijinja::Value::from("multi"));
+        ctx.insert("routing".into(), minijinja::Value::from("spa"));
+        ctx.insert("nav".into(), minijinja::Value::from(nav.clone()));
         ctx.insert(
             "manifest".into(),
             minijinja::Value::from_serialize(&manifest),
@@ -1150,31 +1449,51 @@ fn render_extra_layouts(
 
         let layout_name = format!("{}.html", stem);
         let html = templates.render(&layout_name, &ctx)?;
-        let final_html = if config.features.html_minify {
-            minify_html(&html)?
-        } else {
-            html
-        };
+        let fragment = extract_main_fragment(&html).ok_or_else(|| {
+            SsgError::Config(format!(
+                "SPA extra layout '{}' must contain a <main>...</main> element",
+                layout_name
+            ))
+        })?;
+
         let out_dir = staging.join(&stem);
         fs::create_dir_all(&out_dir)?;
-        fs::write(out_dir.join(format!("{}.html", stem)), final_html)?;
-
-        // Write the generated manifest so the home feed panel's fetch()
-        // finds it at runtime.
         let manifest_text = serde_json::to_string_pretty(&manifest)
             .map_err(|e| SsgError::Config(format!("manifest serialize: {}", e)))?;
         fs::write(out_dir.join("manifest.json"), manifest_text)?;
+
+        sections.push((stem, fragment));
     }
-    Ok(())
+
+    Ok(sections)
+}
+
+fn extract_main_fragment(html: &str) -> Option<String> {
+    let main_start = html.find("<main")?;
+    let open_end = html[main_start..].find('>')? + main_start + 1;
+    let close_start = html[open_end..].find("</main>")? + open_end;
+
+    let mut fragment = html[open_end..close_start].to_string();
+
+    if let Some(aux_start) = html.find("<!-- Media lightbox -->") {
+        let auxiliary = &html[aux_start..];
+        let aux_end = auxiliary.find("</script>")? + "</script>".len();
+        fragment.push_str(&auxiliary[..aux_end]);
+    }
+
+    Some(fragment)
 }
 
 pub fn minify_html(html: &str) -> Result<String> {
     use html_minifier::HTMLMinifier;
+
     let mut minifier = HTMLMinifier::new();
     minifier
         .digest(html)
         .map_err(|e| SsgError::Config(format!("HTML minify error: {}", e)))?;
+
     let result = minifier.get_html().to_vec();
+
     String::from_utf8(result)
         .map_err(|e| SsgError::Config(format!("Invalid UTF-8 after minify: {}", e)))
 }

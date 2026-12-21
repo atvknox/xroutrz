@@ -213,7 +213,9 @@ pub fn build_manifest(
             if !text_ext {
                 continue;
             }
-            let content = fs::read_to_string(&path)?;
+            let content = fs::read_to_string(&path).map_err(|e| {
+                SsgError::Config(format!("Cannot read blog source {}: {}", path.display(), e))
+            })?;
             let title = extract_title(&content, &ext).unwrap_or_else(|| stem.clone());
             let date = extract_date(&content, &ext)
                 .or_else(|| mtime_iso(&path))
@@ -226,14 +228,20 @@ pub fn build_manifest(
                     crate::render::sanitize::sanitize_html(&md)?
                 }
                 "txt" => {
-                    let escaped = content
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;");
-                    crate::render::sanitize::sanitize_html(&format!("<pre>{}</pre>", escaped))?
+                    let body = render_plain_text(&content);
+                    crate::render::sanitize::sanitize_html(&body)?
                 }
                 _ => continue,
             };
+
+            let escaped_title = title
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let body_html = format!(
+                "<article class=\"blog-article prose\"><h1>{}</h1>{}</article>",
+                escaped_title, body_html
+            );
 
             let out_file = format!("{}.html", stem);
             let canonical = format!("{}/{}/{}", base_url.trim_end_matches('/'), kind, out_file);
@@ -403,4 +411,45 @@ fn mtime_iso(path: &Path) -> Option<String> {
         u8::from(dt.month()),
         dt.day()
     ))
+}
+// Render plain-text blog content as paragraphs.
+// The first non-empty line is treated as the article title.
+fn render_plain_text(content: &str) -> String {
+    let mut skipped_title = false;
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    for line in content.lines() {
+        if !skipped_title && !line.trim().is_empty() {
+            skipped_title = true;
+            continue;
+        }
+
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(current.join("<br>\n"));
+                current.clear();
+            }
+            continue;
+        }
+
+        let escaped = line
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+
+        current.push(escaped);
+    }
+
+    if !current.is_empty() {
+        paragraphs.push(current.join("<br>\n"));
+    }
+
+    paragraphs
+        .into_iter()
+        .map(|paragraph| format!("<p>{}</p>", paragraph))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

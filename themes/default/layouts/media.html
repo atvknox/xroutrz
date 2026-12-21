@@ -7,20 +7,45 @@
 <meta name="author" content="{{ author }}">
 <meta name="description" content="Media gallery">
 <title>Media - {{ site_title }}</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body data-routing="{{ routing }}">
 <div id="site" class="ready">
-<header class="topbar"><nav class="nav" aria-label="Primary"><a href="/">home</a><a href="/about/">about</a><a href="/blogs/">blog</a><a href="/media/media.html">media</a></nav></header>
+<header class="topbar">
+<nav class="nav" aria-label="Primary">
+{% for item in nav %}
+<a href="{{ item.url }}" data-route="{{ item.slug }}" class="{% if item.active %}active{% endif %}">{{ item.title }}</a>
+{% endfor %}
+</nav>
+</header>
+
 <main class="wrap">
 <div class="page-panel prose">
-<div class="page-header"><h2>Media</h2><span class="meta">~/media</span></div>
+<div class="page-header">
+<h2>Media</h2>
+<span class="meta">~/media</span>
+</div>
+
 {% if manifest and manifest | length > 0 %}
 <div class="media-grid">
 {% for item in manifest %}
 <div class="media-tile">
-<div class="media-box">{% if item.type == "video" %}<video controls preload="metadata"><source src="/media/{{ item.file }}"></video>{% else %}<img src="/media/{{ item.file }}" alt="{{ item.title | default('') }}" loading="lazy">{% endif %}</div>
+<div class="media-box">
+{% if item.type == "video" %}
+<video controls preload="metadata">
+<source src="/media/{{ item.file }}">
+</video>
+{% else %}
+<img
+  src="/media/{{ item.file }}"
+  alt="{{ item.title | default('') }}"
+  loading="lazy"
+  tabindex="0"
+  role="button"
+  aria-label="View {{ item.title | default('image') }}"
+  class="media-lightbox-trigger">
+{% endif %}
+</div>
 <div class="media-caption">
 <div class="cap-title">{{ item.title | default('Untitled') }}</div>
 <div class="cap-meta">{{ item.date | default('') }}</div>
@@ -31,13 +56,89 @@
 {% else %}
 <div class="empty-note">
 <p>No media yet.</p>
-<p>Drop .jpg or .png files into <code>content/media/</code>.</p>
+<p>Drop images or videos into <code>content/media/</code>.</p>
 </div>
 {% endif %}
 </div>
 </main>
-<footer><div>© 2026 {{ author }}</div><div>Last updated: December 2026</div></footer>
+
+<footer>
+<div>© 2026 {{ author }}</div>
+<div>Last updated: December 2026</div>
+</footer>
 </div>
-<script src="/script.js"></script>
+
+<!-- Media lightbox -->
+<div class="lightbox" id="lightbox"
+     role="dialog" aria-modal="true"
+     aria-label="Image viewer" aria-hidden="true">
+<button class="lightbox-close" id="lightbox-close"
+        type="button">[ close ]</button>
+<div class="lightbox-inner">
+<div class="lightbox-media" id="lightbox-media"></div>
+<div class="lightbox-meta" id="lightbox-meta"></div>
+</div>
+</div>
+
+<script>
+(() => {
+    const lightbox = document.getElementById('lightbox');
+    const media = document.getElementById('lightbox-media');
+    const meta = document.getElementById('lightbox-meta');
+    const close = document.getElementById('lightbox-close');
+
+    let previousFocus = null;
+
+    function openLightbox(img) {
+        previousFocus = img;
+
+        const enlarged = document.createElement('img');
+        enlarged.src = img.src;
+        enlarged.alt = img.alt;
+
+        media.replaceChildren(enlarged);
+        meta.textContent = img.alt;
+
+        lightbox.classList.add('open');
+        lightbox.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+        close.focus();
+    }
+
+    function closeLightbox() {
+        lightbox.classList.remove('open');
+        lightbox.setAttribute('aria-hidden', 'true');
+        media.replaceChildren();
+        meta.textContent = '';
+        document.body.style.overflow = '';
+
+        if (previousFocus) previousFocus.focus();
+    }
+
+    document.addEventListener('click', event => {
+        const img = event.target.closest('.media-lightbox-trigger');
+        if (img) openLightbox(img);
+    });
+
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && lightbox.classList.contains('open')) {
+            closeLightbox();
+            return;
+        }
+
+        if ((event.key === 'Enter' || event.key === ' ') &&
+            event.target.matches('.media-lightbox-trigger')) {
+            event.preventDefault();
+            openLightbox(event.target);
+        }
+    });
+
+    close.addEventListener('click', closeLightbox);
+
+    lightbox.addEventListener('click', event => {
+        if (event.target === lightbox) closeLightbox();
+    });
+})();
+</script>
 </body>
 </html>
