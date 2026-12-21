@@ -96,11 +96,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn built_in_layouts_publish_generator_theme_canonical_and_rss_metadata() {
+    fn default_theme_publishes_generator_canonical_and_rss_metadata() {
         let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let generator = format!("Xroutrz {}", env!("CARGO_PKG_VERSION"));
 
-        for theme_name in ["default", "introduction"] {
+        for theme_name in ["default"] {
             let theme =
                 Theme::load(&project.join("themes").join(theme_name)).expect("load built-in theme");
             let templates = TemplateEngine::new_with_rss(

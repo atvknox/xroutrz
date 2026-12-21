@@ -20,6 +20,7 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 - **Sanitization** with [`ammonia`](https://crates.io/crates/ammonia): a tag allowlist, a per-tag attribute allowlist plus a small set of generic attributes (`class`, `id`, `lang`, `title`, `role` and common `aria-*`), and URL schemes limited to `http`, `https` and `mailto`. Event-handler attributes, `style`, `script`, `iframe`, `object`, `embed`, `svg` and `form` are not allowed. Links get `rel="noopener noreferrer"`. After cleaning, a second check fails the build if forbidden strings (`<script`, `javascript:`, `onclick=`, `style=` and similar) remain anywhere in the output, including in plain text.
 - **Templating** with [`minijinja`](https://crates.io/crates/minijinja), HTML-autoescaped by default. Plain values (titles, descriptions, author, attributes, field text) go through autoescaping. Values the engine marks as pre-escaped (`from_safe_string`) are listed under [What is marked safe](#what-is-marked-safe).
 - **Feature flags** in `xroutrz.toml` gate their outputs (see [Configuration](#configuration)). `syntax_highlight` adds escaped token spans to fenced Markdown code blocks; it is a lightweight lexer, not a full compiler-aware highlighter.
+- **Asset formatting.** With `format_assets` enabled, standalone CSS and JavaScript assets are formatted during the build. Eligible inline CSS and JavaScript in generated HTML are also formatted.
 - **Publishing** is staged. A build writes to `.xroutrz-staging/`, and a non-empty staging directory is moved to `dist/` after the previous `dist/` is renamed to `dist.backup`. If the final rename fails, the backup is restored. A *failed* build never touches `dist/`. If the process is killed after `dist/` was moved to `dist.backup` but before the new build was moved into place, the next `build` (or `serve`) restores `dist/` from `dist.backup` automatically before doing anything else.
 
 ## Commands
@@ -59,6 +60,9 @@ because the original page is preserved as a trusted layout rather than moved
 through the content sanitizer. The initial import therefore preserves the
 existing static site; it does not infer an editable XML content model.
 
+Imported CSS and JavaScript files may be formatted during subsequent builds
+when `format_assets = true`. Set it to `false` to copy those assets unchanged.
+
 Directories commonly used for source-control metadata and dependencies
 (`.git`, `.hg`, `.svn`, `node_modules`, `target` and `.xroutrz-staging`) are
 not copied. Symbolic links are skipped.
@@ -80,6 +84,7 @@ not copied. Symbolic links are skipped.
     [features]
     markdown = true
     html_minify = false
+    format_assets = true
     rss = false
     sitemap = false
     search_index = false
@@ -93,7 +98,10 @@ not copied. Symbolic links are skipped.
 - `routing` and `[content] model` are independent. The routing-aware metadata outputs have regression tests, but the full rendered HTML for all four combinations is not yet covered end-to-end.
 - `base_url` must parse as an absolute HTTP(S) URL with a host. Credentials, query strings, fragments, whitespace, control characters and unsafe delimiters are rejected at load time.
 - `author` appears in `<meta name="author">` and in the default theme's footer.
-- `html_minify` applies to both content models and defaults to `false`. With minification disabled, Xroutrz formats structural HTML with four-space indentation while preserving inline text, attributes, entities, and the contents of scripts, styles, preformatted blocks, textareas, titles, SVG and MathML. Set it to `true` to minify output instead. The built-in themes emit Xroutrz generator/version, theme/version, canonical and Open Graph metadata. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) work with both content models. In `multi` routing, the sitemap lists each page; in `spa` routing, it lists the single HTML document. RSS and search-index entries link to section anchors in SPA mode. `markdown` is used by the `pages` model and Markdown blog entries; setting it to `false` rejects either kind of Markdown source.
+- `html_minify` applies to both content models and defaults to `false`. With minification disabled, Xroutrz formats structural HTML with four-space indentation while preserving tag markup, attributes, entities and inline text. Eligible inline CSS and JavaScript are formatted separately. Preformatted blocks, textareas, titles, SVG and MathML contents are preserved. If embedded formatting fails, the original content is retained. Set `html_minify = true` to minify output instead.
+- `format_assets` defaults to `true` and formats standalone CSS and JavaScript assets copied from theme assets and `static/`. Supported extensions are `.css`, `.js`, `.mjs` and `.cjs`. Set it to `false` to copy these assets unchanged. This setting does not disable formatting of eligible inline CSS and JavaScript in generated HTML. If asset formatting fails, the original asset is copied unchanged.
+- The built-in default theme emits Xroutrz generator/version, theme/version, canonical and Open Graph metadata. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) work with both content models. In `multi` routing, the sitemap lists each page; in `spa` routing, it lists the single HTML document. RSS and search-index entries link to section anchors in SPA mode. These outputs are generated at the page/section level; individual blog articles and media files are not separate entries.
+- `markdown` is used by the `pages` model and Markdown blog entries; setting it to `false` rejects either kind of Markdown source.
 - `asset_fingerprint` renames copied assets to `name-<8-char sha256>.ext`. It does not rewrite references to them in templates or content, so reference the fingerprinted name yourself.
 
 ## Theme layout
@@ -109,7 +117,7 @@ not copied. Symbolic links are skipped.
 `theme.toml`:
 
     name = "default"
-    version = "0.2.0"
+    version = "0.3.0"
     description = "..."
     content_schema = "content.rng"
     content_skeleton = "content.skeleton.xml"
@@ -117,7 +125,7 @@ not copied. Symbolic links are skipped.
 
 Theme loading rejects a missing `theme.toml` and schema references that traverse outside the theme directory.
 
-Theme layouts can use the `generator` global (`Xroutrz <version>`), the `theme.name` and `theme.version` metadata, and the `rss_enabled` boolean. The built-in themes publish these values as generator/theme metadata and include an RSS alternate link only when RSS generation is enabled.
+Theme layouts can use the `generator` global (`Xroutrz <version>`), the `theme.name` and `theme.version` metadata, and the `rss_enabled` boolean. The built-in default theme publishes these values as generator/theme metadata and includes an RSS alternate link only when RSS generation is enabled.
 
 ## Structured content model
 
@@ -185,6 +193,7 @@ Values passed to minijinja with `from_safe_string` skip autoescaping. In this ve
 - **Dev server.** `xroutrz serve` checks the requested path against `dist/` before opening it, so a file swapped for a symlink between the check and the read could be served. This matters only for the local dev server; do not expose it publicly.
 - **Fingerprinting** renames files but does not update references.
 - **Syntax highlighting is intentionally lightweight.** It recognizes common token categories in fenced code blocks (keywords, strings, numbers, comments, literals and type-like identifiers). It is not language-complete and does not replace a compiler-aware highlighter.
+- **Search-index scope.** The search index is generated at build time from rendered page/section HTML. Client-side content loaded later (for example, feed previews initially showing `Loading...`) is not resolved by the generator. Individual blog articles and media files are not indexed as separate entries.
 - **Escaping style.** minijinja emits `&#x27;` for `'` and `&#x2f;` for `/`. Browsers decode both identically. The engine does not override the escape function, because that would require manual escaping at every insertion point.
 - **Inline elements.** Structured elements are text-only except for the container elements (`table`, `list`, `card-grid`, `home-grid`, `home-columns`, `empty-note`, `entry`). Use `<raw-html>` for inline markup such as `<code>`.
 
