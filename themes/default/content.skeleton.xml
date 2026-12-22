@@ -6,7 +6,7 @@
   <section name="home" enabled="true">
     <title>Home</title>
     <home-grid>
-      <avatar src="avatar.png" alt="Your avatar" />
+      <avatar src="/avatar.png" alt="Your avatar" />
   <hero>
       <hero_title>Hi, I'm Your Name</hero_title>
       <hero_sub>A short tagline about you.</hero_sub>
@@ -25,13 +25,13 @@
         <cta>→ Get in touch...</cta>
       </entry>
     </card-grid>
-      
+
         <feed-panel kind="blog" href="/blogs/">
       <title>Blog</title>
       <href_label>/blogs/ ↗</href_label>
     </feed-panel>
-        
-      
+
+
     </home-columns>
 <feed-panel kind="media" href="/media/">
       <title>Media</title>

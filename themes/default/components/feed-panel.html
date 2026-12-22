@@ -1,4 +1,4 @@
-<a href="{% if routing == 'spa' %}{% if kind == 'blog' %}#blogs{% elif kind == 'media' %}#media{% else %}{{ href }}{% endif %}{% else %}{{ href }}{% endif %}" class="feed-panel {{ kind }}-panel" aria-label="{% if kind == 'blog' %}Open blog posts{% else %}Open media gallery{% endif %}">
+<a href="{% if routing == 'spa' %}{% if kind == 'blog' %}#blogs{% elif kind == 'media' %}#media{% else %}{{ href | site_url }}{% endif %}{% else %}{{ href | site_url }}{% endif %}" class="feed-panel {{ kind }}-panel" aria-label="{% if kind == 'blog' %}Open blog posts{% else %}Open media gallery{% endif %}">
 <h3>{{ title }}{% if href_label %} <span>{{ href_label }}</span>{% endif %}</h3>
 <div class="{% if kind == 'media' %}media-scroll-h{% else %}feed-scroll{% endif %}" id="home-{{ kind }}-preview">
 <div class="feed-item{% if kind == 'media' %} media-card{% endif %}">

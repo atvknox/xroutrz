@@ -56,27 +56,26 @@ fn render_element(el: &Element, templates: &TemplateEngine, routing: &str) -> Re
         )));
     }
 
-    // Extract fields: children that have no component template and no
-    // children of their own become top-level variables.
+    // Render mixed content in document order. Leaf elements without their own
+    // component remain fields for the parent (for example <title> inside an
+    // <entry>); component children and raw text contribute to the slot.
     let mut field_ctx: BTreeMap<String, Value> = BTreeMap::new();
-    let mut slot_children: Vec<&Element> = Vec::new();
-    for child in &el.children {
-        if !child.is_enabled() {
-            continue;
-        }
-        let child_component = format!("{}.html", child.tag);
-        if !templates.has_template(&child_component) && child.children.is_empty() {
-            // Field.
-            field_ctx.insert(child.tag.clone(), Value::from(child.text.clone()));
-        } else {
-            slot_children.push(child);
-        }
-    }
-
-    // Render the remaining children into slot.
     let mut slot = String::new();
-    for child in &slot_children {
-        slot.push_str(&render_element(child, templates, routing)?);
+    for node in &el.nodes {
+        match node {
+            crate::content::Node::Text(text) => push_escaped_text(&mut slot, text),
+            crate::content::Node::Element(child) => {
+                if !child.is_enabled() {
+                    continue;
+                }
+                let child_component = format!("{}.html", child.tag);
+                if !templates.has_template(&child_component) && child.children.is_empty() {
+                    field_ctx.insert(child.tag.clone(), Value::from(child.text.clone()));
+                } else {
+                    slot.push_str(&render_element(child, templates, routing)?);
+                }
+            }
+        }
     }
 
     // Build the component context. Attributes go first, then fields, then
@@ -101,6 +100,19 @@ fn render_element(el: &Element, templates: &TemplateEngine, routing: &str) -> Re
     })
 }
 
+fn push_escaped_text(output: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\'' => output.push_str("&#39;"),
+            _ => output.push(ch),
+        }
+    }
+}
+
 /// Render one section's children into the HTML that the layout receives as
 /// `section.body`.
 pub fn render_section(
@@ -109,7 +121,7 @@ pub fn render_section(
     routing: &str,
 ) -> Result<String> {
     let mut field_ctx: BTreeMap<String, Value> = BTreeMap::new();
-    let mut slot_children: Vec<&Element> = Vec::new();
+    let mut slot = String::new();
     for child in &section.children {
         if !child.is_enabled() {
             continue;
@@ -118,13 +130,8 @@ pub fn render_section(
         if !templates.has_template(&child_component) && child.children.is_empty() {
             field_ctx.insert(child.tag.clone(), Value::from(child.text.clone()));
         } else {
-            slot_children.push(child);
+            slot.push_str(&render_element(child, templates, routing)?);
         }
-    }
-
-    let mut slot = String::new();
-    for child in &slot_children {
-        slot.push_str(&render_element(child, templates, routing)?);
     }
 
     if templates.has_template("section.html") {

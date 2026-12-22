@@ -83,6 +83,26 @@ fn test_inline_event_handler_stripped() {
 }
 
 #[test]
+fn sanitizer_preserves_security_looking_text_in_code_samples() {
+    let dirty =
+        r#"<pre><code>onclick="example()" style="color:red" javascript:alert(1)</code></pre>"#;
+    let clean = sanitize_html(dirty).expect("inert text must not fail sanitization");
+    assert!(clean.contains("onclick="));
+    assert!(clean.contains("style="));
+    assert!(clean.contains("javascript:"));
+    assert!(clean.contains("<code>"));
+}
+
+#[test]
+fn sanitizer_removes_content_ids_to_prevent_dom_clobbering() {
+    let dirty = r#"<h1 id="location">Title</h1><div id="__proto__">Body</div>"#;
+    let clean = sanitize_html(dirty).expect("sanitize");
+    assert!(clean.contains("Title"));
+    assert!(clean.contains("Body"));
+    assert!(!clean.contains(" id="));
+}
+
+#[test]
 fn test_javascript_url_rejected() {
     let dirty = r#"<a href="javascript:alert('xss')">Click</a>"#;
     let clean = sanitize_html(dirty).expect("sanitize should succeed");

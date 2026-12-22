@@ -1,1 +1,1 @@
-<li>{% if label %}<strong>{{ label }}:</strong> {% endif %}{% if href %}<a href="{{ href }}"{% if external == "true" %} target="_blank" rel="noopener"{% endif %}>{{ text }}</a>{% else %}{{ text }}{% endif %}</li>
+<li>{% if label %}<strong>{{ label }}:</strong> {% endif %}{% if href %}<a href="{{ href | site_url }}"{% if external == "true" %} target="_blank" rel="noopener"{% endif %}>{{ text }}</a>{% else %}{{ text }}{% endif %}</li>

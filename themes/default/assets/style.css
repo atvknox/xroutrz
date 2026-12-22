@@ -27,3 +27,19 @@
 .prose pre .tok-number,.prose pre .tok-literal{color:#eee}
 .prose pre .tok-comment{color:#777;font-style:italic}
 .prose pre .tok-type{color:#ddd}
+
+
+.back-link {
+    display: inline-block;
+    margin: 0 0 16px;
+    color: var(--text-dim);
+    font-size: 12px;
+    text-decoration: none;
+}
+.back-link:hover {
+    color: var(--white);
+}
+.back-link:focus-visible {
+    outline: 1px solid var(--white);
+    outline-offset: 4px;
+}

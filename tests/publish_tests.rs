@@ -107,3 +107,20 @@ fn test_clean_removes_dist_staging_and_backup() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn test_publish_rejects_symlinks_in_staging_tree() {
+    use std::os::unix::fs::symlink;
+
+    let root = project("symlink");
+    let outside = root.join("outside-secret.txt");
+    fs::write(&outside, "not public").unwrap();
+
+    let publisher = Publisher::new(&root).unwrap();
+    symlink(&outside, publisher.staging_path().join("leak.txt")).unwrap();
+
+    assert!(publisher.publish().is_err());
+    assert!(!root.join("dist").exists());
+    let _ = fs::remove_dir_all(&root);
+}

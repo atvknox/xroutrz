@@ -1,1 +1,1 @@
-<a href="{{ href }}"{% if external == "true" %} target="_blank" rel="noopener"{% endif %}>{{ label | default(text) }}</a>
+<a href="{{ href | site_url }}"{% if external == "true" %} target="_blank" rel="noopener"{% endif %}>{{ label | default(text) }}</a>

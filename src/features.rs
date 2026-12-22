@@ -20,6 +20,33 @@ pub struct FeaturePage {
     pub body: String,
 }
 
+/// Internal metadata for generated documents that are not part of a page's
+/// public FeaturePage API. This keeps existing downstream struct literals and
+/// generator function signatures source-compatible.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct GeneratedFeaturePages {
+    pub pages: Vec<FeaturePage>,
+    pub standalone_urls: HashSet<String>,
+    pub rss_excluded_urls: HashSet<String>,
+}
+
+impl GeneratedFeaturePages {
+    pub(crate) fn push_standalone(&mut self, page: FeaturePage) {
+        if let Some(url) = page.canonical.as_ref().filter(|url| !url.is_empty()) {
+            self.standalone_urls.insert(url.clone());
+        }
+        self.pages.push(page);
+    }
+
+    pub(crate) fn push_rss_excluded(&mut self, page: FeaturePage) {
+        if let Some(url) = page.canonical.as_ref().filter(|url| !url.is_empty()) {
+            self.standalone_urls.insert(url.clone());
+            self.rss_excluded_urls.insert(url.clone());
+        }
+        self.pages.push(page);
+    }
+}
+
 impl FeaturePage {
     pub fn from_rendered_section(
         slug: &str,
@@ -35,6 +62,57 @@ impl FeaturePage {
             canonical: None,
             tags: Vec::new(),
             body: strip_html(rendered_html),
+        }
+    }
+
+    pub fn from_blog_article(
+        slug: &str,
+        title: &str,
+        canonical: &str,
+        rendered_html: &str,
+    ) -> Self {
+        let excerpt: String = strip_html(rendered_html).chars().take(220).collect();
+        Self {
+            slug: slug.to_string(),
+            is_home: false,
+            title: title.to_string(),
+            description: if excerpt.is_empty() {
+                None
+            } else {
+                Some(excerpt)
+            },
+            canonical: Some(canonical.to_string()),
+            tags: vec!["blog".to_string()],
+            body: strip_html(rendered_html),
+        }
+    }
+
+    pub fn from_standalone_document(
+        slug: &str,
+        title: &str,
+        canonical: &str,
+        rendered_html: &str,
+    ) -> Self {
+        Self {
+            slug: slug.to_string(),
+            is_home: false,
+            title: title.to_string(),
+            description: None,
+            canonical: Some(canonical.to_string()),
+            tags: Vec::new(),
+            body: strip_html(rendered_html),
+        }
+    }
+
+    pub fn from_media_asset(slug: &str, title: &str, canonical: &str, media_type: &str) -> Self {
+        Self {
+            slug: slug.to_string(),
+            is_home: false,
+            title: title.to_string(),
+            description: Some(media_type.to_string()),
+            canonical: Some(canonical.to_string()),
+            tags: vec!["media".to_string(), media_type.to_string()],
+            body: String::new(),
         }
     }
 
@@ -117,6 +195,16 @@ pub fn generate_sitemap(
     routing: RoutingMode,
     staging: &Path,
 ) -> Result<()> {
+    generate_sitemap_with_standalone_urls(pages, &HashSet::new(), base_url, routing, staging)
+}
+
+pub(crate) fn generate_sitemap_with_standalone_urls(
+    pages: &[FeaturePage],
+    standalone_urls: &HashSet<String>,
+    base_url: &str,
+    routing: RoutingMode,
+    staging: &Path,
+) -> Result<()> {
     let base = base_url.trim_end_matches('/');
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -141,6 +229,20 @@ pub fn generate_sitemap(
         xml.push_str("  <url>\n    <loc>");
         xml.push_str(&xml_escape(&loc));
         xml.push_str("</loc>\n  </url>\n");
+        for page in pages {
+            let article_url = page_url(
+                base_url,
+                &page.slug,
+                page.is_home,
+                routing,
+                page.canonical.as_deref(),
+            );
+            if standalone_urls.contains(&article_url) && emitted.insert(article_url.clone()) {
+                xml.push_str("  <url>\n    <loc>");
+                xml.push_str(&xml_escape(&article_url));
+                xml.push_str("</loc>\n  </url>\n");
+            }
+        }
     } else {
         for page in pages {
             let loc = page_url(
@@ -172,6 +274,26 @@ pub fn generate_rss(
     routing: RoutingMode,
     staging: &Path,
 ) -> Result<()> {
+    generate_rss_with_exclusions(
+        pages,
+        &HashSet::new(),
+        site_title,
+        site_description,
+        base_url,
+        routing,
+        staging,
+    )
+}
+
+pub(crate) fn generate_rss_with_exclusions(
+    pages: &[FeaturePage],
+    excluded_urls: &HashSet<String>,
+    site_title: &str,
+    site_description: &str,
+    base_url: &str,
+    routing: RoutingMode,
+    staging: &Path,
+) -> Result<()> {
     let base = base_url.trim_end_matches('/');
     let mut rss = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -195,6 +317,9 @@ pub fn generate_rss(
             routing,
             page.canonical.as_deref(),
         );
+        if excluded_urls.contains(&link) {
+            continue;
+        }
         rss.push_str("    <item>\n");
         rss.push_str(&format!(
             "      <title>{}</title>\n",
@@ -224,13 +349,28 @@ pub fn generate_rss(
     Ok(())
 }
 
-/// Emit a minimal JSON search index. Body text is stripped of markup so
-/// clients can search what readers actually see.
+/// Emit a minimal JSON search index using root-relative paths. This legacy
+/// entry point is kept for callers that do not provide a deployment prefix.
 pub fn generate_search_index(
     pages: &[FeaturePage],
     routing: RoutingMode,
     staging: &Path,
 ) -> Result<()> {
+    generate_search_index_with_base_url(pages, routing, "", staging)
+}
+
+/// Emit the search index with the configured base URL path prefix applied to
+/// generated section links. Standalone documents retain their canonical URLs.
+pub(crate) fn generate_search_index_with_base_url(
+    pages: &[FeaturePage],
+    routing: RoutingMode,
+    base_url: &str,
+    staging: &Path,
+) -> Result<()> {
+    let site_root = url::Url::parse(base_url)
+        .map(|url| url.path().trim_end_matches('/').to_string())
+        .unwrap_or_default();
+
     let entries: Vec<_> = pages
         .iter()
         .map(|page| {
@@ -238,8 +378,25 @@ pub fn generate_search_index(
                 .canonical
                 .as_deref()
                 .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| page_path(&page.slug, page.is_home, routing));
+                .map(|value| {
+                    if value.starts_with('/') && !base_url.is_empty() {
+                        resolve_root_relative(base_url, value)
+                    } else {
+                        value.to_string()
+                    }
+                })
+                .unwrap_or_else(|| {
+                    let path = page_path(&page.slug, page.is_home, routing);
+                    if site_root.is_empty() {
+                        path
+                    } else if path == "/" {
+                        format!("{}/", site_root)
+                    } else if let Some(fragment) = path.strip_prefix("/#") {
+                        format!("{}/#{}", site_root, fragment)
+                    } else {
+                        format!("{}{}", site_root, path)
+                    }
+                });
             json!({
                 "title": page.title,
                 "description": page.description,
@@ -253,6 +410,38 @@ pub fn generate_search_index(
         .map_err(|e| SsgError::Config(format!("Search index serialize: {}", e)))?;
     fs::write(staging.join("search-index.json"), serialized)?;
     Ok(())
+}
+
+fn strip_leading_article_heading(input: &str) -> &str {
+    let trimmed = input.trim_start();
+
+    if !trimmed.starts_with('<') {
+        return input;
+    }
+
+    let Some(open_end) = trimmed.find('>') else {
+        return input;
+    };
+
+    let tag_name = trimmed[1..open_end]
+        .split(|ch: char| ch.is_ascii_whitespace() || ch == '/')
+        .next()
+        .unwrap_or_default();
+
+    if !tag_name.eq_ignore_ascii_case("h1") {
+        return input;
+    }
+
+    let body = &trimmed[open_end + 1..];
+    let Some(close_start) = body
+        .as_bytes()
+        .windows(5)
+        .position(|window| window.eq_ignore_ascii_case(b"</h1>"))
+    else {
+        return input;
+    };
+
+    &body[close_start + 5..]
 }
 
 fn strip_html(input: &str) -> String {
@@ -378,6 +567,45 @@ pub fn build_manifest(
     syntax_highlight: bool,
     html_minify: bool,
 ) -> Result<serde_json::Value> {
+    let mut ignored_feature_pages = GeneratedFeaturePages::default();
+    build_manifest_with_features(
+        source_dir,
+        kind,
+        staging_dir,
+        site_title,
+        site_description,
+        author,
+        base_url,
+        templates,
+        markdown_enabled,
+        syntax_highlight,
+        html_minify,
+        &mut ignored_feature_pages,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_manifest_with_features(
+    source_dir: &Path,
+    kind: &str,
+    staging_dir: &Path,
+    site_title: &str,
+    site_description: &str,
+    author: &str,
+    base_url: &str,
+    templates: &TemplateEngine,
+    markdown_enabled: bool,
+    syntax_highlight: bool,
+    html_minify: bool,
+    feature_pages: &mut GeneratedFeaturePages,
+) -> Result<serde_json::Value> {
+    crate::content::validate_route_slug(kind).map_err(|_| {
+        SsgError::Config(format!(
+            "Invalid generated collection name '{}': use only ASCII letters, digits, '-' or '_'",
+            kind
+        ))
+    })?;
+
     let mut entries: Vec<serde_json::Value> = Vec::new();
     if !source_dir.is_dir() {
         return Ok(serde_json::Value::Array(entries));
@@ -386,12 +614,19 @@ pub fn build_manifest(
     let out_dir = staging_dir.join(kind);
     fs::create_dir_all(&out_dir)?;
 
+    // Generated blog pages all use `.html`, regardless of source extension.
+    // Reject colliding stems instead of letting a later file silently replace
+    // an earlier rendered article (including on case-insensitive filesystems).
+    let mut generated_blog_files = HashSet::new();
+    let mut generated_media_files = HashSet::new();
+
     // Collect files in a deterministic order.
     let mut files: Vec<std::path::PathBuf> = walkdir::WalkDir::new(source_dir)
+        .follow_links(false)
         .max_depth(1)
         .into_iter()
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_file())
+        .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .collect();
     files.sort();
@@ -452,17 +687,78 @@ pub fn build_manifest(
                 _ => continue,
             };
 
-            let escaped_title = title
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            let body_html = format!(
-                "<article class=\"blog-article prose\"><h1>{}</h1>{}</article>",
-                escaped_title, body_html
+            let out_file = format!("{}.html", stem);
+            if !generated_blog_files.insert(out_file.to_lowercase()) {
+                return Err(SsgError::Config(format!(
+                    "Multiple blog sources generate '{}.html'; keep only one source file for each article name",
+                    stem
+                )));
+            }
+            let canonical = public_file_url(base_url, &[kind, &out_file])?;
+            let url_path = public_file_path(base_url, &[kind, &out_file])?;
+            let plain_body = strip_html(strip_leading_article_heading(&body_html));
+            let excerpt: String = plain_body.chars().take(220).collect();
+
+            // Article markup is a theme concern. Older themes without the
+            // optional component receive a small semantic fallback with no
+            // default-theme classes or JavaScript conventions.
+            let mut article_ctx: std::collections::HashMap<String, minijinja::Value> =
+                std::collections::HashMap::new();
+            article_ctx.insert(
+                "article_title".into(),
+                minijinja::Value::from(title.clone()),
+            );
+            article_ctx.insert(
+                "article_body".into(),
+                minijinja::Value::from_safe_string(body_html.clone()),
+            );
+            article_ctx.insert("article_date".into(), minijinja::Value::from(date.clone()));
+            article_ctx.insert(
+                "article_file".into(),
+                minijinja::Value::from(out_file.clone()),
+            );
+            article_ctx.insert(
+                "article_url".into(),
+                minijinja::Value::from(canonical.clone()),
+            );
+            let site_root = url::Url::parse(base_url)
+                .map(|url| url.path().trim_end_matches('/').to_string())
+                .unwrap_or_default();
+            article_ctx.insert(
+                "back_url".into(),
+                minijinja::Value::from(format!("{}/blogs/", site_root)),
             );
 
-            let out_file = format!("{}.html", stem);
-            let canonical = format!("{}/{}/{}", base_url.trim_end_matches('/'), kind, out_file);
+            let article_html = if let Some(rendered) =
+                templates.render_optional_component("blog-article.html", &article_ctx)?
+            {
+                rendered
+            } else {
+                // Backwards-compatible fallback for themes predating the
+                // optional blog-article component. Keep it semantic and
+                // deliberately free of theme-specific classes or behavior.
+                let escaped_title = title
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('\"', "&quot;")
+                    .replace('\'', "&#39;");
+                format!(
+                    "<nav aria-label=\"Article navigation\"><a href=\"{}\">Back to blog index</a></nav><article><h1>{}</h1>{}</article>",
+                    format!("{}/blogs/", site_root)
+                        .replace('&', "&amp;")
+                        .replace('\"', "&quot;"),
+                    escaped_title,
+                    body_html
+                )
+            };
+
+            feature_pages.push_standalone(FeaturePage::from_blog_article(
+                &format!("{}/{}", kind, out_file),
+                &title,
+                &canonical,
+                &body_html,
+            ));
             let mut ctx: std::collections::HashMap<String, minijinja::Value> =
                 std::collections::HashMap::new();
             ctx.insert("page_title".into(), minijinja::Value::from(title.clone()));
@@ -482,7 +778,7 @@ pub fn build_manifest(
             ctx.insert("routing".into(), minijinja::Value::from("multi"));
             ctx.insert(
                 "content".into(),
-                minijinja::Value::from_safe_string(body_html),
+                minijinja::Value::from_safe_string(article_html),
             );
             ctx.insert(
                 "nav".into(),
@@ -499,7 +795,9 @@ pub fn build_manifest(
             entries.push(json!({
                 "title": title,
                 "file": out_file,
+                "url_path": url_path,
                 "date": date,
+                "excerpt": excerpt,
                 "kind": kind,
             }));
         } else if kind == "media" {
@@ -510,13 +808,40 @@ pub fn build_manifest(
             if !media_ext {
                 continue;
             }
-            fs::copy(&path, out_dir.join(&source_file))?;
+            if !generated_media_files.insert(source_file.to_lowercase()) {
+                return Err(SsgError::Config(format!(
+                    "Multiple media sources collide at '{}'; use unique filenames that differ beyond letter case",
+                    source_file
+                )));
+            }
+            let media_output = out_dir.join(&source_file);
+            if fs::symlink_metadata(&media_output).is_ok() {
+                return Err(SsgError::Config(format!(
+                    "Media output '{}' already exists; refusing to overwrite generated content",
+                    media_output.display()
+                )));
+            }
+            fs::copy(&path, media_output)?;
 
             let title = stem.clone();
             let date = mtime_iso(&path).unwrap_or_default();
+            let media_type = if matches!(ext.as_str(), "mp4" | "webm" | "mov") {
+                "video"
+            } else {
+                "image"
+            };
+            let media_url = public_file_url(base_url, &[kind, &source_file])?;
+            let media_url_path = public_file_path(base_url, &[kind, &source_file])?;
+            feature_pages.push_rss_excluded(FeaturePage::from_media_asset(
+                &format!("{}/{}", kind, source_file),
+                &title,
+                &media_url,
+                media_type,
+            ));
             let mut entry = json!({
                 "title": title,
                 "file": source_file,
+                "url_path": media_url_path,
                 "date": date,
                 "kind": kind,
             });
@@ -534,6 +859,31 @@ pub fn build_manifest(
     });
 
     Ok(serde_json::Value::Array(entries))
+}
+
+fn public_file_url(base_url: &str, segments: &[&str]) -> Result<String> {
+    let mut url = url::Url::parse(base_url)
+        .map_err(|error| SsgError::Config(format!("Invalid base_url: {}", error)))?;
+    {
+        let mut path = url.path_segments_mut().map_err(|_| {
+            SsgError::Config("base_url cannot be used as a hierarchical URL".into())
+        })?;
+        path.pop_if_empty();
+        for segment in segments {
+            path.push(segment);
+        }
+    }
+    Ok(url.to_string())
+}
+
+/// Return the percent-encoded path corresponding to a generated public file
+/// URL. Templates use this root-relative form with `site_url`, so it works in
+/// local previews and under a configured base URL path prefix.
+fn public_file_path(base_url: &str, segments: &[&str]) -> Result<String> {
+    let url = public_file_url(base_url, segments)?;
+    url::Url::parse(&url)
+        .map(|parsed| parsed.path().to_string())
+        .map_err(|error| SsgError::Config(format!("Invalid generated file URL: {}", error)))
 }
 
 fn extract_title(content: &str, ext: &str) -> Option<String> {
@@ -679,8 +1029,13 @@ fn render_plain_text(content: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{generate_rss, generate_search_index, generate_sitemap, FeaturePage};
+    use super::{
+        build_manifest, build_manifest_with_features, generate_rss, generate_rss_with_exclusions,
+        generate_search_index, generate_search_index_with_base_url, generate_sitemap,
+        generate_sitemap_with_standalone_urls, FeaturePage, GeneratedFeaturePages,
+    };
     use crate::config::RoutingMode;
+    use std::collections::HashSet;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -708,6 +1063,355 @@ mod tests {
                 "<p>Hello <strong>world</strong>.</p>",
             ),
         ]
+    }
+
+    #[test]
+    fn blog_articles_use_the_optional_theme_component_and_feed_search_metadata() {
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme =
+            crate::theme::Theme::load(&project.join("themes/default")).expect("load default theme");
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .expect("create templates");
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(
+            source.join("first.md"),
+            "# First post\n\nA searchable **article** body.",
+        )
+        .unwrap();
+
+        let mut pages = GeneratedFeaturePages::default();
+        let manifest = build_manifest_with_features(
+            &source,
+            "blogs",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com/preview",
+            &templates,
+            true,
+            false,
+            false,
+            &mut pages,
+        )
+        .expect("build blog manifest");
+        let article =
+            fs::read_to_string(staging.join("blogs/first.html")).expect("read generated article");
+
+        assert!(article.contains("class=\"back-link\""));
+        assert!(article.contains("href=\"/preview/blogs/\""));
+        assert!(article.contains("First post"));
+        assert_eq!(manifest[0]["excerpt"], "A searchable article body.");
+        assert_eq!(manifest[0]["url_path"], "/preview/blogs/first.html");
+        assert_eq!(pages.pages.len(), 1);
+        assert!(pages
+            .standalone_urls
+            .contains("https://example.com/preview/blogs/first.html"));
+        assert_eq!(
+            pages.pages[0].canonical.as_deref(),
+            Some("https://example.com/preview/blogs/first.html")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn themes_without_article_components_get_semantic_compatibility_markup() {
+        let dir = temp_dir();
+        let layouts = dir.join("layouts");
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&layouts).unwrap();
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(
+            layouts.join("default.html"),
+            "<main>{{ content | safe }}</main>",
+        )
+        .unwrap();
+        fs::write(source.join("legacy.txt"), "Legacy title\n\nLegacy body").unwrap();
+
+        let meta = crate::theme::ThemeMeta {
+            name: "legacy".into(),
+            version: String::new(),
+            description: String::new(),
+            content_schema: "content.rng".into(),
+            content_skeleton: "content.skeleton.xml".into(),
+            supported_sections: Vec::new(),
+        };
+        let templates = crate::render::template::TemplateEngine::new(&layouts, None, &meta)
+            .expect("create legacy theme templates");
+        let mut pages = GeneratedFeaturePages::default();
+        build_manifest_with_features(
+            &source,
+            "blogs",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com",
+            &templates,
+            true,
+            false,
+            false,
+            &mut pages,
+        )
+        .expect("build legacy blog manifest");
+
+        let article =
+            fs::read_to_string(staging.join("blogs/legacy.html")).expect("read fallback article");
+        assert!(article.contains("Back to blog index"));
+        assert!(article.contains("<article>"));
+        assert!(article.contains("<h1>Legacy title</h1>"));
+        assert!(!article.contains("blog-article prose"));
+        assert_eq!(pages.pages.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_collection_names_before_creating_output_paths() {
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme = crate::theme::Theme::load(&project.join("themes/default")).unwrap();
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .unwrap();
+        let result = build_manifest(
+            &source,
+            "../outside",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com",
+            &templates,
+            true,
+            false,
+            false,
+        );
+        assert!(result.is_err());
+        assert!(!dir.join("outside").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_blog_sources_that_would_overwrite_the_same_generated_article() {
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme = crate::theme::Theme::load(&project.join("themes/default")).unwrap();
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .unwrap();
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(source.join("same.md"), "# Markdown version").unwrap();
+        fs::write(source.join("same.html"), "<h1>HTML version</h1>").unwrap();
+
+        let mut pages = GeneratedFeaturePages::default();
+        let result = build_manifest_with_features(
+            &source,
+            "blogs",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com",
+            &templates,
+            true,
+            false,
+            false,
+            &mut pages,
+        );
+        assert!(result.is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_media_sources_that_collide_on_case_insensitive_filesystems() {
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme = crate::theme::Theme::load(&project.join("themes/default")).unwrap();
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .unwrap();
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(source.join("photo.png"), b"one").unwrap();
+        // Case-insensitive filesystems cannot represent both paths. Skip the
+        // collision test there; the implementation still compares names
+        // case-insensitively for cross-platform output consistency.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(source.join("PHOTO.PNG"))
+            .is_err()
+        {
+            fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        fs::write(source.join("PHOTO.PNG"), b"two").unwrap();
+
+        let mut pages = GeneratedFeaturePages::default();
+        let result = build_manifest_with_features(
+            &source,
+            "media",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com",
+            &templates,
+            true,
+            false,
+            false,
+            &mut pages,
+        );
+        assert!(result.is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn public_build_manifest_signature_remains_compatible() {
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme =
+            crate::theme::Theme::load(&project.join("themes/default")).expect("load default theme");
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .expect("create templates");
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(source.join("legacy.txt"), "Legacy title\n\nBody").unwrap();
+
+        let manifest = build_manifest(
+            &source,
+            "blogs",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com",
+            &templates,
+            true,
+            false,
+            false,
+        )
+        .expect("build manifest using the public API");
+
+        assert_eq!(manifest[0]["file"], "legacy.html");
+        assert!(staging.join("blogs/legacy.html").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn media_assets_are_in_sitemap_and_search_but_not_rss() {
+        let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme =
+            crate::theme::Theme::load(&project.join("themes/default")).expect("load default theme");
+        let templates = crate::render::template::TemplateEngine::new(
+            &theme.layouts,
+            Some(&theme.components),
+            &theme.meta,
+        )
+        .expect("create templates");
+        let dir = temp_dir();
+        let source = dir.join("source");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(source.join("sample image.png"), b"not a real image").unwrap();
+
+        let mut pages = GeneratedFeaturePages::default();
+        let manifest = build_manifest_with_features(
+            &source,
+            "media",
+            &staging,
+            "Example",
+            "Description",
+            "Author",
+            "https://example.com/preview",
+            &templates,
+            true,
+            false,
+            false,
+            &mut pages,
+        )
+        .expect("build media manifest");
+
+        assert_eq!(manifest[0]["url_path"], "/preview/media/sample%20image.png");
+        assert_eq!(pages.pages.len(), 1);
+        let media_url = "https://example.com/preview/media/sample%20image.png";
+        assert!(pages.standalone_urls.contains(media_url));
+        assert!(pages.rss_excluded_urls.contains(media_url));
+        assert_eq!(pages.pages[0].canonical.as_deref(), Some(media_url));
+
+        generate_sitemap_with_standalone_urls(
+            &pages.pages,
+            &pages.standalone_urls,
+            "https://example.com/preview",
+            RoutingMode::Spa,
+            &dir,
+        )
+        .expect("generate sitemap");
+        generate_rss_with_exclusions(
+            &pages.pages,
+            &pages.rss_excluded_urls,
+            "Example",
+            "Description",
+            "https://example.com/preview",
+            RoutingMode::Spa,
+            &dir,
+        )
+        .expect("generate RSS");
+        generate_search_index_with_base_url(
+            &pages.pages,
+            RoutingMode::Spa,
+            "https://example.com/preview",
+            &dir,
+        )
+        .expect("generate search index");
+
+        let sitemap = fs::read_to_string(dir.join("sitemap.xml")).unwrap();
+        let rss = fs::read_to_string(dir.join("rss.xml")).unwrap();
+        let search: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("search-index.json")).unwrap())
+                .unwrap();
+        assert!(sitemap.contains("https://example.com/preview/media/sample%20image.png"));
+        assert!(!rss.contains("sample%20image.png"));
+        assert!(search.as_array().unwrap().iter().any(|entry| {
+            entry["title"] == "sample image"
+                && entry["url"] == "https://example.com/preview/media/sample%20image.png"
+        }));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -788,6 +1492,79 @@ mod tests {
     #[test]
     fn xml_escape_removes_xml_10_forbidden_control_characters() {
         assert_eq!(super::xml_escape("a\u{1}b & c"), "ab &amp; c");
+    }
+
+    #[test]
+    fn standalone_blog_articles_are_included_in_spa_sitemap_rss_and_search() {
+        let dir = temp_dir();
+        let mut pages = sample_pages();
+        let article = FeaturePage::from_blog_article(
+            "blogs/first-post.html",
+            "First post",
+            "https://example.com/blogs/first-post.html",
+            "A searchable article body",
+        );
+        let mut standalone_urls = HashSet::new();
+        standalone_urls.insert("https://example.com/blogs/first-post.html".to_string());
+        pages.push(article);
+
+        generate_sitemap_with_standalone_urls(
+            &pages,
+            &standalone_urls,
+            "https://example.com",
+            RoutingMode::Spa,
+            &dir,
+        )
+        .expect("generate sitemap");
+        generate_rss(
+            &pages,
+            "Site",
+            "Description",
+            "https://example.com",
+            RoutingMode::Spa,
+            &dir,
+        )
+        .expect("generate rss");
+        generate_search_index(&pages, RoutingMode::Spa, &dir).expect("generate search index");
+
+        let sitemap = fs::read_to_string(dir.join("sitemap.xml")).expect("read sitemap");
+        let rss = fs::read_to_string(dir.join("rss.xml")).expect("read rss");
+        let index: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("search-index.json")).expect("read search index"),
+        )
+        .expect("valid search index");
+
+        assert!(sitemap.contains("https://example.com/blogs/first-post.html"));
+        assert!(rss.contains("https://example.com/blogs/first-post.html"));
+        assert!(index.as_array().unwrap().iter().any(|entry| {
+            entry["title"] == "First post"
+                && entry["url"] == "https://example.com/blogs/first-post.html"
+                && entry["body"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("searchable article body")
+        }));
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn search_index_section_links_include_base_url_path_prefix() {
+        let dir = temp_dir();
+        generate_search_index_with_base_url(
+            &sample_pages(),
+            RoutingMode::Spa,
+            "https://example.com/preview",
+            &dir,
+        )
+        .expect("generate prefixed search index");
+        let data: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("search-index.json")).expect("read search index"),
+        )
+        .expect("valid JSON");
+        let entries = data.as_array().expect("array index");
+        assert_eq!(entries[0]["url"], "/preview/");
+        assert_eq!(entries[1]["url"], "/preview/#about");
+        fs::remove_dir_all(dir).expect("remove temp dir");
     }
 
     #[test]

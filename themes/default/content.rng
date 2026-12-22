@@ -149,8 +149,36 @@
       <optional>
         <attribute name="class"><text/></attribute>
       </optional>
-      <text/>
+      <ref name="inline-content"/>
     </element>
+  </define>
+
+  <!-- Inline formatting is theme-rendered and may be nested inside paragraphs. -->
+  <define name="inline-content">
+    <zeroOrMore>
+      <choice>
+        <text/>
+        <ref name="inline-element"/>
+      </choice>
+    </zeroOrMore>
+  </define>
+
+  <define name="inline-element">
+    <choice>
+      <element name="strong">
+        <ref name="enabled-attr"/>
+        <ref name="inline-content"/>
+      </element>
+      <element name="em">
+        <ref name="enabled-attr"/>
+        <ref name="inline-content"/>
+      </element>
+      <element name="code">
+        <ref name="enabled-attr"/>
+        <text/>
+      </element>
+      <ref name="link"/>
+    </choice>
   </define>
 
   <define name="heading">

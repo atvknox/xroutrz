@@ -11,14 +11,14 @@
     <meta property="og:site_name" content="{{ site_title }}">
     <link rel="canonical" href="{{ canonical }}">
     {% if rss_enabled %}
-    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="/rss.xml">
+    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="{{ '/rss.xml' | site_url }}">
     {% endif %}
     <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
     <meta name="author" content="{{ author }}">
     <meta name="description" content="{{ site_description }}">
     <title>{% if page_title %}{{ page_title }} - {{ site_title }}{% else %}{{ site_title }}{% endif %}</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="{{ '/style.css' | site_url }}">
     <script>
     (() => {
         const key = 'ssg-internal-navigation';
@@ -32,7 +32,7 @@
             const skip =
                 navigation?.type === 'back_forward' ||
                 (navigation?.type === 'navigate' &&
-                 destination === '1');
+                 destination === location.href);
 
             if (skip) {
                 document.documentElement.classList.add('ssg-skip-boot');
@@ -55,7 +55,7 @@
                     (target.pathname === location.pathname &&
                      target.search === location.search)) return;
 
-                sessionStorage.setItem(key, '1');
+                sessionStorage.setItem(key, target.href);
             });
         } catch {
             // Storage unavailable: play the loader normally.
@@ -81,6 +81,6 @@
 </main>
 <footer><div>© 2026 {{ author }}</div><div>Last updated: December 2026</div></footer>
 </div>
-<script src="/script.js"></script>
+<script src="{{ '/script.js' | site_url }}"></script>
 </body>
 </html>

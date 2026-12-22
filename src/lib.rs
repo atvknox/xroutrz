@@ -1,5 +1,6 @@
 use include_dir::{include_dir, Dir};
 pub mod asset;
+mod asset_fingerprint;
 pub mod cli;
 pub mod config;
 pub mod content;
@@ -34,6 +35,7 @@ pub fn run() -> i32 {
         Commands::Validate { project } => cmd_validate(&project),
         Commands::Serve { project, port } => cmd_serve(&project, port),
         Commands::Clean { project } => cmd_clean(&project),
+        Commands::Verify { project } => cmd_verify(&project),
     };
 
     match result {
@@ -274,11 +276,20 @@ fn copy_static_tree(src: &Path, dst: &Path, format_assets: bool) -> Result<()> {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let source = entry.path();
+        if asset::should_skip_asset_path(&source)
+            || (file_type.is_dir()
+                && source
+                    .file_name()
+                    .map(asset::should_skip_asset_directory)
+                    .unwrap_or(false))
+        {
+            continue;
+        }
         let target = dst.join(entry.file_name());
         if file_type.is_dir() {
             copy_static_tree(&source, &target, format_assets)?;
         } else if file_type.is_file() {
-            if target.exists() {
+            if fs::symlink_metadata(&target).is_ok() {
                 return Err(SsgError::Config(format!(
                     "Static file {} conflicts with an existing generated file",
                     target.display()
@@ -300,6 +311,10 @@ fn copy_static_tree(src: &Path, dst: &Path, format_assets: bool) -> Result<()> {
 }
 
 pub fn cmd_build(project: &Path) -> Result<()> {
+    cmd_build_inner(project)
+}
+
+fn cmd_build_inner(project: &Path) -> Result<()> {
     let config = load_config(project)?;
 
     // Ensure the standard content and static source directories exist.
@@ -314,92 +329,106 @@ pub fn cmd_build(project: &Path) -> Result<()> {
     let publisher = Publisher::new(project)?;
     let staging = publisher.staging_path().to_path_buf();
 
-    let templates = TemplateEngine::new_with_rss(
+    let site_root = site_root_from_base_url(&config.base_url);
+    let templates = TemplateEngine::new_with_rss_and_site_root(
         &theme.layouts,
         Some(&theme.components),
         &theme.meta,
         config.features.rss,
+        &site_root,
+    )?;
+
+    // Extra layouts and standalone blog documents are rendered before the
+    // page/section feature indexes so those documents can be included in RSS,
+    // sitemap and search-index output in both routing modes.
+    let mut extra_feature_pages = features::GeneratedFeaturePages::default();
+    render_extra_layouts(
+        project,
+        &theme,
+        &config,
+        &templates,
+        &staging,
+        &mut extra_feature_pages,
     )?;
 
     match config.content.model {
         ContentModel::Structured => {
-            build_structured(project, &config, &theme, &templates, &staging)?;
+            build_structured(
+                project,
+                &config,
+                &theme,
+                &templates,
+                &staging,
+                &mut extra_feature_pages,
+            )?;
         }
         ContentModel::Pages => {
-            build_pages(project, &config, &theme, &templates, &staging)?;
+            build_pages(
+                project,
+                &config,
+                &theme,
+                &templates,
+                &staging,
+                &mut extra_feature_pages,
+            )?;
         }
     }
-
-    // Render extra layouts (layouts/*.html other than default.html) as
-    // dist/<stem>/<stem>.html index pages. The default theme uses this for
-    // /blogs/ and /media/.
-    render_extra_layouts(project, &theme, &config, &templates, &staging)?;
 
     // Copy theme assets, recursing into subdirectories. The relative path
     // under the assets/ directory is preserved under dist/. So
     // `themes/default/content/blogs/manifest.json` becomes
     // `dist/blogs/manifest.json` — which is what the /blogs/ index page
     // expects and what the feed-panel links resolve to.
-    let asset_pipeline = asset::AssetPipeline::new(
-        config.features.asset_fingerprint,
-        config.features.format_assets,
-    );
+    let asset_pipeline = asset::AssetPipeline::new(false, config.features.format_assets);
     if theme.assets.exists() {
         // Collect files in a deterministic order so build output is diffable.
         let mut asset_files: Vec<std::path::PathBuf> = walkdir::WalkDir::new(&theme.assets)
+            .follow_links(false)
             .into_iter()
+            .filter_entry(|entry| {
+                !asset::should_skip_asset_path(entry.path())
+                    && !(entry.file_type().is_dir()
+                        && asset::should_skip_asset_directory(entry.file_name()))
+            })
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_file())
+            .filter(|e| e.file_type().is_file())
             .map(|e| e.into_path())
             .collect();
         asset_files.sort();
 
         for path in &asset_files {
-            // Skip the files that build_manifest already handled: blog
-            // sources are rendered, media files are copied, and manifest.json
-            // is generated. The path-based skip is the source path — the
-            // build_manifest wrote them under staging/<kind>/ already.
+            // The collection renderer owns its generated manifest. Other
+            // resources under assets/blogs/ or assets/media/ (including
+            // article images) are still copied as normal theme assets.
             let rel = match path.strip_prefix(&theme.assets) {
                 Ok(r) => r.to_path_buf(),
                 Err(_) => continue,
             };
             let first_component = rel.components().next().and_then(|c| c.as_os_str().to_str());
-            // These paths are generated by build_manifest only when the
-            // theme actually provides the corresponding collection layout.
-            // An imported static website may legitimately contain assets/blogs
-            // or assets/media, so do not discard those files otherwise.
-            let generated_collection = first_component
+            let second_component = rel.components().nth(1).and_then(|c| c.as_os_str().to_str());
+            // The collection renderer owns only its generated manifest. Other
+            // theme resources under assets/blogs/ or assets/media/ (for
+            // example article images) remain ordinary publishable assets.
+            let generated_manifest = first_component
                 .filter(|name| matches!(*name, "blogs" | "media"))
-                .map(|name| theme.layouts.join(format!("{}.html", name)).is_file())
+                .map(|name| {
+                    second_component == Some("manifest.json")
+                        && rel.components().count() == 2
+                        && theme.layouts.join(format!("{}.html", name)).is_file()
+                })
                 .unwrap_or(false);
-            if generated_collection {
+            if generated_manifest {
                 continue;
             }
-            // Skip editor backup files (*.orig, *.bak, *.bak-*, *~, *.swp, *.tmp).
-            // These are created by editors and diff tools, not part of the
-            // theme. Publishing them is a footgun: the site's file listing
-            // shows "style.css.orig" and similar.
-            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                if name.ends_with(".orig")
-                    || name.ends_with(".bak")
-                    || name.ends_with("~")
-                    || name.ends_with(".swp")
-                    || name.ends_with(".tmp")
-                    || name.contains(".bak-")
-                {
-                    continue;
-                }
+            if asset::should_skip_asset_path(path) {
+                continue;
             }
 
             let dest = staging.join(&rel);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let filename = asset_pipeline.process_asset(path, &theme.assets, &staging)?;
-            let flat = staging.join(&filename);
-            if flat != dest && flat.is_file() {
-                fs::rename(&flat, &dest)?;
-            }
+            asset_pipeline.process_asset_to(path, &theme.assets, &dest)?;
             println!("Copied asset: {}", rel.display());
         }
     }
@@ -410,13 +439,185 @@ pub fn cmd_build(project: &Path) -> Result<()> {
         println!("Copied static files from static/");
     }
 
+    // Fingerprint the completed output before generating its integrity
+    // manifest, so the manifest covers the final published bytes.
+    if config.features.asset_fingerprint {
+        asset_fingerprint::fingerprint_output_tree(&staging, &config.base_url)?;
+    }
+
+    write_integrity_manifest(&staging)?;
     publisher.publish()?;
 
     // Warn about references to files that do not exist in dist/. This is a
     // warning, not an error; the build succeeds either way.
-    warn_missing_assets(&project.join("dist"))?;
+    warn_missing_assets(
+        &project.join("dist"),
+        &site_root_from_base_url(&config.base_url),
+    )?;
 
     Ok(())
+}
+
+/// Write a SHA-256 inventory for every regular file in the completed staging
+/// tree. The manifest intentionally excludes itself; it is an integrity
+/// inventory, not a signed authenticity statement.
+fn write_integrity_manifest(root: &Path) -> Result<()> {
+    use serde_json::{Map, Value};
+    use sha2::{Digest, Sha256};
+
+    let mut files = Map::new();
+    let mut paths: Vec<PathBuf> = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .map(|entry| {
+            entry.map_err(|error| {
+                SsgError::Config(format!("Cannot inventory build output: {}", error))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.into_path())
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        let relative = path.strip_prefix(root).map_err(|_| {
+            SsgError::PathTraversal("Integrity inventory path escaped staging".into())
+        })?;
+        if relative == Path::new("integrity.json") {
+            continue;
+        }
+        let bytes = fs::read(&path)?;
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let key = relative.to_string_lossy().replace('\\', "/");
+        files.insert(
+            key,
+            serde_json::json!({
+                "sha256": digest,
+                "size": bytes.len()
+            }),
+        );
+    }
+
+    let manifest = Value::Object(files);
+    fs::write(
+        root.join("integrity.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|error| {
+            SsgError::Config(format!("Cannot serialize integrity manifest: {}", error))
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Verify the published files against `dist/integrity.json`.
+pub fn cmd_verify(project: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::path::Component;
+
+    let root = project.join("dist");
+    if !fs::symlink_metadata(&root)?.file_type().is_dir() {
+        return Err(SsgError::Config("dist/ must be a real directory".into()));
+    }
+    let manifest_path = root.join("integrity.json");
+    if !fs::symlink_metadata(&manifest_path)?.file_type().is_file() {
+        return Err(SsgError::Config(
+            "dist/integrity.json must be a regular file".into(),
+        ));
+    }
+    let manifest: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&fs::read(&manifest_path).map_err(|error| {
+            SsgError::Config(format!(
+                "Cannot read {}: {}",
+                manifest_path.display(),
+                error
+            ))
+        })?)
+        .map_err(|error| SsgError::Config(format!("Invalid integrity manifest: {}", error)))?;
+
+    let mut failures = Vec::new();
+    let mut expected_paths = std::collections::HashSet::new();
+    for (relative, metadata) in &manifest {
+        expected_paths.insert(relative.replace('\\', "/"));
+        let rel = Path::new(relative);
+        if rel.as_os_str().is_empty()
+            || rel
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(SsgError::PathTraversal(format!(
+                "Unsafe path in integrity manifest: {}",
+                relative
+            )));
+        }
+        let path = root.join(rel);
+        match fs::symlink_metadata(&path) {
+            Ok(value) if value.file_type().is_file() => {}
+            _ => {
+                failures.push(format!("missing or non-regular: {}", relative));
+                continue;
+            }
+        }
+        let expected = metadata.get("sha256").and_then(|value| value.as_str());
+        let Some(expected) = expected.filter(|value| {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) else {
+            failures.push(format!("invalid SHA-256 entry: {}", relative));
+            continue;
+        };
+        let Some(expected_size) = metadata.get("size").and_then(|value| value.as_u64()) else {
+            failures.push(format!("invalid size entry: {}", relative));
+            continue;
+        };
+        let bytes = fs::read(&path)?;
+        let actual = hex::encode(Sha256::digest(&bytes));
+        if actual != expected {
+            failures.push(format!("hash mismatch: {}", relative));
+            continue;
+        }
+        if expected_size != bytes.len() as u64 {
+            failures.push(format!("size mismatch: {}", relative));
+        }
+    }
+
+    for entry in walkdir::WalkDir::new(&root).follow_links(false) {
+        let entry = entry.map_err(|error| {
+            SsgError::Config(format!("Cannot scan published output: {}", error))
+        })?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        if entry.file_type().is_symlink() {
+            failures.push(format!("symbolic link: {}", entry.path().display()));
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(&root)
+            .map_err(|_| SsgError::PathTraversal("Published path escaped dist/".into()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative != "integrity.json" && !expected_paths.contains(&relative) {
+            failures.push(format!("unlisted file: {}", relative));
+        }
+    }
+
+    if failures.is_empty() {
+        println!("Integrity verification passed ({} files).", manifest.len());
+        Ok(())
+    } else {
+        for failure in &failures {
+            eprintln!("  {}", failure);
+        }
+        Err(SsgError::Config(format!(
+            "Integrity verification failed for {} of {} files",
+            failures.len(),
+            manifest.len()
+        )))
+    }
 }
 
 /// Extra theme layouts become generated routes (for example `/blogs/` and
@@ -471,7 +672,9 @@ fn build_structured(
     theme: &Theme,
     templates: &TemplateEngine,
     staging: &Path,
+    extra_feature_pages: &mut features::GeneratedFeaturePages,
 ) -> Result<()> {
+    let site_root = site_root_from_base_url(&config.base_url);
     let content_path = project.join("content").join("content.xml");
     let xml = fs::read_to_string(&content_path)
         .map_err(|e| SsgError::Config(format!("Cannot read {}: {}", content_path.display(), e)))?;
@@ -495,7 +698,14 @@ fn build_structured(
     }
 
     let extra_sections = if matches!(&config.routing, RoutingMode::Spa) {
-        render_extra_layout_sections(project, theme, config, templates, staging)?
+        render_extra_layout_sections(
+            project,
+            theme,
+            config,
+            templates,
+            staging,
+            extra_feature_pages,
+        )?
     } else {
         Vec::new()
     };
@@ -547,7 +757,12 @@ fn build_structured(
                 );
                 ctx.insert(
                     "nav".into(),
-                    minijinja::Value::from(make_nav(&rendered, &section.slug, RoutingMode::Multi)),
+                    minijinja::Value::from(make_nav(
+                        &rendered,
+                        &section.slug,
+                        RoutingMode::Multi,
+                        &site_root,
+                    )),
                 );
 
                 let html = templates.render("default.html", &ctx)?;
@@ -627,7 +842,7 @@ fn build_structured(
             // Blogs and media are reached through the homepage feed panels
             // (which link to #blogs / #media in SPA mode), not the topbar.
             // The topbar nav contains only the content.xml sections.
-            let nav = make_nav(&rendered, "home", RoutingMode::Spa);
+            let nav = make_nav(&rendered, "home", RoutingMode::Spa, &site_root);
             ctx.insert("nav".into(), minijinja::Value::from(nav));
 
             let html = templates.render("default.html", &ctx)?;
@@ -657,13 +872,21 @@ fn build_structured(
                 slug, slug, None, body,
             ));
         }
+        feature_pages.extend(extra_feature_pages.pages.iter().cloned());
         if config.features.sitemap {
-            features::generate_sitemap(&feature_pages, &config.base_url, config.routing, staging)?;
+            features::generate_sitemap_with_standalone_urls(
+                &feature_pages,
+                &extra_feature_pages.standalone_urls,
+                &config.base_url,
+                config.routing,
+                staging,
+            )?;
             println!("Generated sitemap.xml");
         }
         if config.features.rss {
-            features::generate_rss(
+            features::generate_rss_with_exclusions(
                 &feature_pages,
+                &extra_feature_pages.rss_excluded_urls,
                 &site.title,
                 site.description.as_deref().unwrap_or(""),
                 &config.base_url,
@@ -673,7 +896,12 @@ fn build_structured(
             println!("Generated rss.xml");
         }
         if config.features.search_index {
-            features::generate_search_index(&feature_pages, config.routing, staging)?;
+            features::generate_search_index_with_base_url(
+                &feature_pages,
+                config.routing,
+                &config.base_url,
+                staging,
+            )?;
             println!("Generated search-index.json");
         }
     }
@@ -685,10 +913,17 @@ fn build_structured(
     Ok(())
 }
 
+fn site_root_from_base_url(base_url: &str) -> String {
+    url::Url::parse(base_url)
+        .map(|parsed| parsed.path().trim_end_matches('/').to_string())
+        .unwrap_or_default()
+}
+
 fn make_nav(
     rendered: &[render::component::RenderedSection],
     active_slug: &str,
     routing: RoutingMode,
+    site_root: &str,
 ) -> Vec<minijinja::Value> {
     rendered
         .iter()
@@ -697,9 +932,9 @@ fn make_nav(
                 RoutingMode::Spa => format!("#{}", s.slug),
                 RoutingMode::Multi => {
                     if s.slug == "home" {
-                        "/".to_string()
+                        format!("{}/", site_root)
                     } else {
-                        format!("/{}/", s.slug)
+                        format!("{}/{}/", site_root, s.slug)
                     }
                 }
             };
@@ -722,6 +957,7 @@ fn build_pages(
     theme: &Theme,
     templates: &TemplateEngine,
     staging: &Path,
+    extra_feature_pages: &mut features::GeneratedFeaturePages,
 ) -> Result<()> {
     let schema_path = project.join("schemas/pages.rng");
     let schema = fs::read_to_string(&schema_path)
@@ -733,6 +969,9 @@ fn build_pages(
         .into_iter()
         .filter_map(|e| e.ok())
     {
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) == Some("xml") {
             if path.file_name().and_then(|s| s.to_str()) == Some("content.xml") {
@@ -761,8 +1000,17 @@ fn build_pages(
         ));
     }
 
+    let site_root = site_root_from_base_url(&config.base_url);
+
     let extra_sections = if matches!(&config.routing, RoutingMode::Spa) {
-        render_extra_layout_sections(project, theme, config, templates, staging)?
+        render_extra_layout_sections(
+            project,
+            theme,
+            config,
+            templates,
+            staging,
+            extra_feature_pages,
+        )?
     } else {
         Vec::new()
     };
@@ -784,7 +1032,8 @@ fn build_pages(
         RoutingMode::Multi => {
             for page in &pages {
                 let body = rendered_bodies.get(&page.slug).cloned().unwrap_or_default();
-                let ctx = build_page_context(page, &body, config, &pages, RoutingMode::Multi);
+                let ctx =
+                    build_page_context(page, &body, config, &pages, RoutingMode::Multi, &site_root);
                 let layout_name = page.layout.as_deref().unwrap_or("default.html");
                 let html = templates.render(layout_name, &ctx)?;
                 let final_html = if config.features.html_minify {
@@ -909,13 +1158,21 @@ fn build_pages(
                 slug, slug, None, body,
             ));
         }
+        feature_pages.extend(extra_feature_pages.pages.iter().cloned());
         if config.features.sitemap {
-            features::generate_sitemap(&feature_pages, &config.base_url, config.routing, staging)?;
+            features::generate_sitemap_with_standalone_urls(
+                &feature_pages,
+                &extra_feature_pages.standalone_urls,
+                &config.base_url,
+                config.routing,
+                staging,
+            )?;
             println!("Generated sitemap.xml");
         }
         if config.features.rss {
-            features::generate_rss(
+            features::generate_rss_with_exclusions(
                 &feature_pages,
+                &extra_feature_pages.rss_excluded_urls,
                 &config.title,
                 &config.description,
                 &config.base_url,
@@ -925,7 +1182,12 @@ fn build_pages(
             println!("Generated rss.xml");
         }
         if config.features.search_index {
-            features::generate_search_index(&feature_pages, config.routing, staging)?;
+            features::generate_search_index_with_base_url(
+                &feature_pages,
+                config.routing,
+                &config.base_url,
+                staging,
+            )?;
             println!("Generated search-index.json");
         }
     }
@@ -940,6 +1202,7 @@ fn build_page_context(
     config: &SiteConfig,
     all_pages: &[content::PageContent],
     routing: RoutingMode,
+    site_root: &str,
 ) -> HashMap<String, minijinja::Value> {
     let mut ctx: HashMap<String, minijinja::Value> = HashMap::new();
     ctx.insert("title".into(), minijinja::Value::from(page.title.clone()));
@@ -955,8 +1218,18 @@ fn build_page_context(
 
     let canonical_url = page
         .canonical
-        .clone()
+        .as_deref()
         .filter(|value| !value.is_empty())
+        .map(|value| {
+            if value.starts_with('/') {
+                url::Url::parse(&config.base_url)
+                    .and_then(|base| base.join(value))
+                    .map(|url| url.to_string())
+                    .unwrap_or_else(|_| value.to_string())
+            } else {
+                value.to_string()
+            }
+        })
         .unwrap_or_else(|| {
             let suffix = if page.slug == "index" {
                 String::new()
@@ -991,9 +1264,9 @@ fn build_page_context(
                 RoutingMode::Spa => format!("#{}", p.slug),
                 RoutingMode::Multi => {
                     if p.slug == "index" {
-                        "/".to_string()
+                        format!("{}/", site_root)
                     } else {
-                        format!("/{}/", p.slug)
+                        format!("{}/{}/", site_root, p.slug)
                     }
                 }
             };
@@ -1046,6 +1319,9 @@ pub fn cmd_validate(project: &Path) -> Result<()> {
                 .into_iter()
                 .filter_map(|e| e.ok())
             {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
                 let path = entry.path();
                 if path.extension().and_then(|s| s.to_str()) == Some("xml") {
                     if path.file_name().and_then(|s| s.to_str()) == Some("content.xml") {
@@ -1143,35 +1419,76 @@ pub fn cmd_serve(project: &Path, port: u16) -> Result<()> {
         .map_err(|e| SsgError::Config(format!("Cannot start server: {}", e)))?;
 
     let dist_dir = project.join("dist");
+    let site_root = site_root_from_base_url(&config.base_url);
 
     for request in server.incoming_requests() {
-        let url = request.url().trim_start_matches('/');
-        let mut file_path = if url.is_empty() {
+        let raw_request_path = request.url().split(['?', '#']).next().unwrap_or_default();
+        let mounted_request_path = match strip_site_root_prefix(raw_request_path, &site_root) {
+            Some(path) => path,
+            None => {
+                let response =
+                    tiny_http::Response::from_string("404 Not Found").with_status_code(404);
+                let _ = request.respond(response);
+                continue;
+            }
+        };
+        let decoded_request_path = match percent_decode_url_path(mounted_request_path) {
+            Some(path) => path,
+            None => {
+                let response =
+                    tiny_http::Response::from_string("400 Bad Request").with_status_code(400);
+                let _ = request.respond(response);
+                continue;
+            }
+        };
+        let request_path = decoded_request_path.trim_start_matches('/');
+        let mut file_path = if request_path.is_empty() {
             dist_dir.join("index.html")
         } else {
-            dist_dir.join(url)
+            dist_dir.join(request_path)
         };
         // Directory index: /about/ and /about both resolve to
-        // dist/about/index.html. The nav links use trailing slashes, so
-        // without this the dev server 404s on every multi-page link.
+        // dist/about/index.html. The nav links use trailing slashes.
         if file_path.is_dir() {
             file_path = file_path.join("index.html");
         }
 
-        let canonical_dist = dist_dir.canonicalize().unwrap_or_else(|_| dist_dir.clone());
-        let canonical_file = file_path
-            .canonicalize()
-            .unwrap_or_else(|_| file_path.clone());
+        let canonical_dist = match dist_dir.canonicalize() {
+            Ok(path) => path,
+            Err(_) => {
+                let response =
+                    tiny_http::Response::from_string("404 Not Found").with_status_code(404);
+                let _ = request.respond(response);
+                continue;
+            }
+        };
+        let canonical_file = match file_path.canonicalize() {
+            Ok(path) => path,
+            Err(_) => {
+                let response =
+                    tiny_http::Response::from_string("404 Not Found").with_status_code(404);
+                let _ = request.respond(response);
+                continue;
+            }
+        };
 
         if !canonical_file.starts_with(&canonical_dist) {
             let response = tiny_http::Response::from_string("403 Forbidden").with_status_code(403);
             let _ = request.respond(response);
             continue;
         }
+        if !canonical_file.is_file() {
+            let response = tiny_http::Response::from_string("404 Not Found").with_status_code(404);
+            let _ = request.respond(response);
+            continue;
+        }
 
-        match fs::read(&file_path) {
+        // Read the canonicalized path that was checked above, not the original
+        // request path. This prevents a simple symlink swap at the original
+        // path from redirecting the subsequent read outside dist/.
+        match fs::read(&canonical_file) {
             Ok(data) => {
-                let mime = mime_guess::from_path(&file_path).first_or_octet_stream();
+                let mime = mime_guess::from_path(&canonical_file).first_or_octet_stream();
                 let content_type = mime.as_ref();
                 let header =
                     tiny_http::Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
@@ -1221,9 +1538,62 @@ pub fn cmd_clean(project: &Path) -> Result<()> {
     Ok(())
 }
 
+// Remove the configured deployment prefix before mapping a request to dist/.
+// Compare the still-percent-encoded path so URL path segments remain distinct.
+fn strip_site_root_prefix<'a>(request_path: &'a str, site_root: &str) -> Option<&'a str> {
+    if site_root.is_empty() {
+        return Some(request_path);
+    }
+    if request_path == site_root {
+        return Some("/");
+    }
+    request_path
+        .strip_prefix(site_root)
+        .filter(|suffix| suffix.starts_with('/'))
+}
+
+// Decode the URL path used by the local server and missing-asset checker.
+// Encoded separators are decoded and then subjected to the same canonical
+// containment check as literal path separators.
+fn percent_decode_url_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = (bytes[index + 1] as char).to_digit(16)? as u8;
+            let low = (bytes[index + 2] as char).to_digit(16)? as u8;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    let path = String::from_utf8(decoded).ok()?;
+    if path.chars().any(|ch| ch.is_control() || ch == '\\') {
+        return None;
+    }
+    Some(path)
+}
+
 // ---------------------------------------------------------------------------
 // missing asset warning
 // ---------------------------------------------------------------------------
+
+fn has_uri_scheme(value: &str) -> bool {
+    let Some((scheme, _)) = value.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic())
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+}
 
 /// Scan every HTML file in `dist/` for relative `src=` and `href=` references
 /// and warn when the target does not exist in `dist/`. This is a warning,
@@ -1244,7 +1614,7 @@ fn decode_html_entities(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
-fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
+fn warn_missing_assets(dist_dir: &Path, site_root: &str) -> Result<()> {
     if !dist_dir.is_dir() {
         return Ok(());
     }
@@ -1284,12 +1654,7 @@ fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
                 if val.is_empty()
                     || val.starts_with('#')
                     || val.starts_with("//")
-                    || val.starts_with("http://")
-                    || val.starts_with("https://")
-                    || val.starts_with("mailto:")
-                    || val.starts_with("tel:")
-                    || val.starts_with("data:")
-                    || val.starts_with("javascript:")
+                    || has_uri_scheme(&val)
                 {
                     continue;
                 }
@@ -1308,16 +1673,28 @@ fn warn_missing_assets(dist_dir: &Path) -> Result<()> {
                     }
                 }
 
-                let url_path = val.split(['?', '#']).next().unwrap_or("");
-
-                if url_path.is_empty() {
+                let raw_path = val.split(['?', '#']).next().unwrap_or("");
+                if raw_path.is_empty() {
                     continue;
+                }
+                let Some(mut url_path) = percent_decode_url_path(raw_path) else {
+                    continue;
+                };
+
+                if !site_root.is_empty() {
+                    if let Some(suffix) = url_path.strip_prefix(site_root) {
+                        if suffix.is_empty() {
+                            url_path = "/".to_string();
+                        } else if suffix.starts_with('/') {
+                            url_path = suffix.to_string();
+                        }
+                    }
                 }
 
                 let target = if let Some(stripped) = url_path.strip_prefix('/') {
                     dist_dir.join(stripped)
                 } else {
-                    path.parent().unwrap_or(dist_dir).join(url_path)
+                    path.parent().unwrap_or(dist_dir).join(&url_path)
                 };
 
                 if !target.exists() {
@@ -1380,6 +1757,9 @@ fn make_extra_layout_nav(
                 .into_iter()
                 .filter_map(|e| e.ok())
             {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
                 let path = entry.path();
 
                 if path.extension().and_then(|s| s.to_str()) != Some("xml")
@@ -1402,16 +1782,17 @@ fn make_extra_layout_nav(
         }
     }
 
+    let site_root = site_root_from_base_url(&config.base_url);
     let nav = entries
         .into_iter()
         .map(|(slug, title)| {
             let url = match config.routing {
-                RoutingMode::Spa => format!("/#{}", slug),
+                RoutingMode::Spa => format!("{}/#{}", site_root, slug),
                 RoutingMode::Multi => {
                     if slug == "home" || slug == "index" {
-                        "/".to_string()
+                        format!("{}/", site_root)
                     } else {
-                        format!("/{}/", slug)
+                        format!("{}/{}/", site_root, slug)
                     }
                 }
             };
@@ -1437,6 +1818,7 @@ fn render_extra_layouts(
     config: &SiteConfig,
     templates: &TemplateEngine,
     staging: &Path,
+    feature_pages: &mut features::GeneratedFeaturePages,
 ) -> Result<()> {
     // SPA builds render extra layouts as sections inside the main shell.
     // Their manifests and media assets are generated by
@@ -1471,7 +1853,7 @@ fn render_extra_layouts(
         }
 
         let source_dir = project.join("content").join(&stem);
-        let manifest = features::build_manifest(
+        let manifest = features::build_manifest_with_features(
             &source_dir,
             &stem,
             staging,
@@ -1483,6 +1865,7 @@ fn render_extra_layouts(
             config.features.markdown,
             config.features.syntax_highlight,
             config.features.html_minify,
+            feature_pages,
         )?;
 
         let mut ctx: HashMap<String, minijinja::Value> = HashMap::new();
@@ -1520,6 +1903,10 @@ fn render_extra_layouts(
 
         let layout_name = format!("{}.html", stem);
         let html = templates.render(&layout_name, &ctx)?;
+        let canonical = format!("{}/{}/", config.base_url.trim_end_matches('/'), stem);
+        feature_pages.push_standalone(features::FeaturePage::from_standalone_document(
+            &stem, &stem, &canonical, &html,
+        ));
 
         let final_html = if config.features.html_minify {
             minify_html(&html)?
@@ -1549,6 +1936,7 @@ fn render_extra_layout_sections(
     config: &SiteConfig,
     templates: &TemplateEngine,
     staging: &Path,
+    feature_pages: &mut features::GeneratedFeaturePages,
 ) -> Result<Vec<(String, String)>> {
     let layout_dir = &theme.layouts;
     if !layout_dir.is_dir() {
@@ -1570,7 +1958,7 @@ fn render_extra_layout_sections(
         };
 
         let source_dir = project.join("content").join(&stem);
-        let manifest = features::build_manifest(
+        let manifest = features::build_manifest_with_features(
             &source_dir,
             &stem,
             staging,
@@ -1582,6 +1970,7 @@ fn render_extra_layout_sections(
             config.features.markdown,
             config.features.syntax_highlight,
             config.features.html_minify,
+            feature_pages,
         )?;
 
         let mut ctx: HashMap<String, minijinja::Value> = HashMap::new();
@@ -1710,5 +2099,74 @@ mod route_collision_tests {
         assert!(validate_extra_layout_route_collisions(["about"], &theme).is_ok());
         assert!(validate_extra_layout_route_collisions(["blogs"], &theme).is_err());
         fs::remove_dir_all(root).expect("remove temporary theme");
+    }
+}
+
+#[cfg(test)]
+mod serve_path_tests {
+    use super::{percent_decode_url_path, strip_site_root_prefix};
+
+    #[test]
+    fn development_server_mounts_under_base_url_path_prefix() {
+        assert_eq!(strip_site_root_prefix("/preview", "/preview"), Some("/"));
+        assert_eq!(strip_site_root_prefix("/preview/", "/preview"), Some("/"));
+        assert_eq!(
+            strip_site_root_prefix("/preview/media/a%20b.png", "/preview"),
+            Some("/media/a%20b.png")
+        );
+        assert_eq!(strip_site_root_prefix("/preview-evil/", "/preview"), None);
+        assert_eq!(strip_site_root_prefix("/about/", ""), Some("/about/"));
+    }
+
+    #[test]
+    fn request_path_percent_decoding_rejects_malformed_and_control_paths() {
+        assert_eq!(
+            percent_decode_url_path("/image%20one.png"),
+            Some("/image one.png".into())
+        );
+        assert_eq!(
+            percent_decode_url_path("/%2e%2e/secret"),
+            Some("/../secret".into())
+        );
+        assert_eq!(percent_decode_url_path("/%GG"), None);
+        assert_eq!(percent_decode_url_path("/%5cetc"), None);
+        assert_eq!(percent_decode_url_path("/%00"), None);
+    }
+}
+
+#[cfg(test)]
+mod integrity_tests {
+    use super::{cmd_verify, write_integrity_manifest};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_project() -> PathBuf {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "xroutrz-integrity-tests-{}-{}",
+            std::process::id(),
+            id
+        ));
+        fs::create_dir_all(root.join("dist")).expect("create dist");
+        root
+    }
+
+    #[test]
+    fn integrity_manifest_detects_modified_and_unlisted_files() {
+        let project = temp_project();
+        let dist = project.join("dist");
+        fs::write(dist.join("index.html"), "original").expect("write page");
+        write_integrity_manifest(&dist).expect("write manifest");
+        assert!(cmd_verify(&project).is_ok());
+
+        fs::write(dist.join("index.html"), "modified").expect("modify page");
+        assert!(cmd_verify(&project).is_err());
+
+        fs::write(dist.join("extra.js"), "unexpected").expect("write extra file");
+        assert!(cmd_verify(&project).is_err());
+        fs::remove_dir_all(project).expect("remove test project");
     }
 }

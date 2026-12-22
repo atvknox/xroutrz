@@ -104,7 +104,7 @@ pub fn cmd_import(source: &Path, destination: &Path) -> Result<()> {
             continue;
         }
 
-        if !entry.file_type().is_file() {
+        if !entry.file_type().is_file() || crate::asset::should_skip_asset_path(entry.path()) {
             continue;
         }
 

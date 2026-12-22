@@ -11,14 +11,14 @@
     <meta property="og:site_name" content="{{ site_title }}">
     <link rel="canonical" href="{{ canonical }}">
     {% if rss_enabled %}
-    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="/rss.xml">
+    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="{{ '/rss.xml' | site_url }}">
     {% endif %}
     <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
     <meta name="author" content="{{ author }}">
     <meta name="description" content="Blog entries">
     <title>Blog - {{ site_title }}</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100%' height='100%' rx='16' fill='%23000000' stroke='%23ffffff' stroke-width='4'/><text y='70' x='50' font-family='monospace' font-size='60' font-weight='bold' fill='%23ffffff' text-anchor='middle'>丂</text></svg>">
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="{{ '/style.css' | site_url }}">
   </head>
 <body data-routing="{{ routing }}">
 <div id="site" class="ready">
@@ -29,3 +29,37 @@
 {% endfor %}
 </nav>
 </header>
+<main class="wrap">
+<a class="back-link" href="{{ '/' | site_url }}" data-back>← Back</a>
+<div class="page-panel prose">
+<div class="page-header">
+<h2>Blog</h2>
+<span class="meta">~/blogs</span>
+</div>
+
+{% if manifest and manifest | length > 0 %}
+<div class="blog-list">
+{% for item in manifest %}
+<a class="blog-entry" href="{{ item.url_path | site_url }}">
+<h3>{{ item.title | default('Untitled') }}</h3>
+<div class="entry-meta">{{ item.date | default('') }}</div>
+<p>{{ item.excerpt | default('') }}</p>
+</a>
+{% endfor %}
+</div>
+{% else %}
+<div class="empty-note">
+<p>No blog entries yet.</p>
+<p>Drop .txt or .html files into <code>content/blogs/</code>.</p>
+</div>
+{% endif %}
+</div>
+</main>
+<footer>
+<div>© 2026 {{ author }}</div>
+<div>Last updated: December 2026</div>
+</footer>
+</div>
+<script src="{{ '/script.js' | site_url }}"></script>
+</body>
+</html>

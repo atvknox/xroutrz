@@ -1,4 +1,4 @@
-use crate::error::{Result, SsgError};
+use crate::error::Result;
 use ammonia::Builder;
 use std::collections::{HashMap, HashSet};
 
@@ -19,10 +19,10 @@ pub fn sanitize_html(input: &str) -> Result<String> {
     tag_attrs.insert("span", HashSet::from(["class"]));
     tag_attrs.insert("div", HashSet::from(["class"]));
     tag_attrs.insert("p", HashSet::from(["class"]));
-    tag_attrs.insert("h1", HashSet::from(["class", "id"]));
-    tag_attrs.insert("h2", HashSet::from(["class", "id"]));
-    tag_attrs.insert("h3", HashSet::from(["class", "id"]));
-    tag_attrs.insert("h4", HashSet::from(["class", "id"]));
+    tag_attrs.insert("h1", HashSet::from(["class"]));
+    tag_attrs.insert("h2", HashSet::from(["class"]));
+    tag_attrs.insert("h3", HashSet::from(["class"]));
+    tag_attrs.insert("h4", HashSet::from(["class"]));
     tag_attrs.insert("ul", HashSet::from(["class"]));
     tag_attrs.insert("li", HashSet::from(["class"]));
     tag_attrs.insert(
@@ -89,7 +89,10 @@ pub fn sanitize_html(input: &str) -> Result<String> {
         .url_schemes(HashSet::from(["http", "https", "mailto"]))
         .link_rel(Some("noopener noreferrer"))
         .clean_content_tags(HashSet::from(["script", "style"]))
-        // class and id on any allowed tag; aria-* and role for accessibility.
+        // class on any allowed tag; aria-* and role for accessibility.
+        // IDs are deliberately not accepted from content, avoiding legacy
+        // named-property DOM clobbering. Themes can create stable IDs in their
+        // trusted templates when they need fragment targets.
         // Note: ammonia's generic_attributes is a flat set, not a prefix match,
         // so aria-* has to be enumerated. The full ARIA attribute set is large;
         // the common ones used by assistive technology and by this site are
@@ -97,7 +100,6 @@ pub fn sanitize_html(input: &str) -> Result<String> {
         // which is the safe default.
         .generic_attributes(HashSet::from([
             "class",
-            "id",
             "lang",
             "title",
             "role",
@@ -127,32 +129,10 @@ pub fn sanitize_html(input: &str) -> Result<String> {
         // pattern for external links.
         .add_tag_attributes("a", &["target"]);
 
-    let cleaned = builder.clean(input).to_string();
-
-    // Defense in depth: verify forbidden constructs are gone.
-    let lower = cleaned.to_lowercase();
-    for forbidden in [
-        "<script",
-        "<iframe",
-        "<object",
-        "<embed",
-        "<svg",
-        "<form",
-        "onclick=",
-        "onerror=",
-        "onload=",
-        "javascript:",
-        "data:text/html",
-        "expression(",
-        "style=",
-    ] {
-        if lower.contains(forbidden) {
-            return Err(SsgError::Security(format!(
-                "Sanitization failed: forbidden content '{}' remains",
-                forbidden
-            )));
-        }
-    }
-
-    Ok(cleaned)
+    // Ammonia parses and reconstructs the fragment from the allowlists above.
+    // Do not scan the serialized result for dangerous-looking substrings:
+    // those strings are harmless when they occur as text (for example in a
+    // code sample), while the parser has already removed executable markup and
+    // unsafe attributes/URLs.
+    Ok(builder.clean(input).to_string())
 }

@@ -11,13 +11,13 @@
     <meta property="og:site_name" content="{{ site_title }}">
     <link rel="canonical" href="{{ canonical }}">
     {% if rss_enabled %}
-    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="/rss.xml">
+    <link rel="alternate" type="application/rss+xml" title="{{ site_title }}" href="{{ '/rss.xml' | site_url }}">
     {% endif %}
     <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
     <meta name="author" content="{{ author }}">
     <meta name="description" content="Media gallery">
     <title>Media - {{ site_title }}</title>
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="{{ '/style.css' | site_url }}">
   </head>
 <body data-routing="{{ routing }}">
 <div id="site" class="ready">
@@ -30,6 +30,7 @@
 </header>
 
 <main class="wrap">
+<a class="back-link" href="{{ '/' | site_url }}" data-back>← Back</a>
 <div class="page-panel prose">
 <div class="page-header">
 <h2>Media</h2>
@@ -43,11 +44,11 @@
 <div class="media-box">
 {% if item.type == "video" %}
 <video controls preload="metadata">
-<source src="/media/{{ item.file }}">
+<source src="{{ item.url_path | site_url }}">
 </video>
 {% else %}
 <img
-  src="/media/{{ item.file }}"
+  src="{{ item.url_path | site_url }}"
   alt="{{ item.title | default('') }}"
   loading="lazy"
   tabindex="0"
@@ -150,5 +151,6 @@
     });
 })();
 </script>
+<script src="{{ '/script.js' | site_url }}"></script>
 </body>
 </html>

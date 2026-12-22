@@ -139,6 +139,34 @@ fn test_structured_renders_fields_and_slot() {
 }
 
 #[test]
+fn test_paragraph_inline_components_preserve_mixed_content_order() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<site>
+  <title>T</title>
+  <section name="home" enabled="true">
+    <paragraph>Before <strong>bold <em>inside</em></strong> after &amp; safe <code>let x = 1;</code> and <link href="https://example.com">a link</link>.</paragraph>
+  </section>
+</site>"#;
+    let supported = vec!["home".to_string()];
+    let site = parse_site_xml(xml, SCHEMA, &supported).expect("valid site");
+    let theme = Theme::load(std::path::Path::new(THEME_DIR)).expect("theme loads");
+    let templates = TemplateEngine::new(&theme.layouts, Some(&theme.components), &theme.meta)
+        .expect("templates load");
+    let rendered = render_site_sections(&site, &templates, "multi").expect("renders");
+    let body = &rendered[0].body;
+
+    let before = body.find("Before ").expect("leading text");
+    let bold = body.find("<strong>bold ").expect("strong component");
+    let inside = body.find("<em>inside</em>").expect("nested em component");
+    let after = body.find(" after &amp; safe ").expect("trailing text");
+    let code = body.find("<code>let x = 1;</code>").expect("inline code");
+    let link = body
+        .find("<a href=\"https://example.com\">a link</a>")
+        .expect("inline link");
+    assert!(before < bold && bold < inside && inside < after && after < code && code < link);
+}
+
+#[test]
 fn test_structured_element_enabled_false_skipped() {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <site>

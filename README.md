@@ -17,11 +17,15 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
 - **Two routing modes**, independent of the content model:
   - `spa`: all sections in one `index.html`, each wrapped in `<section id="view-<slug>">`.
   - `multi`: one HTML file per section (`dist/<slug>/index.html`).
-- **Sanitization** with [`ammonia`](https://crates.io/crates/ammonia): a tag allowlist, a per-tag attribute allowlist plus a small set of generic attributes (`class`, `id`, `lang`, `title`, `role` and common `aria-*`), and URL schemes limited to `http`, `https` and `mailto`. Event-handler attributes, `style`, `script`, `iframe`, `object`, `embed`, `svg` and `form` are not allowed. Links get `rel="noopener noreferrer"`. After cleaning, a second check fails the build if forbidden strings (`<script`, `javascript:`, `onclick=`, `style=` and similar) remain anywhere in the output, including in plain text.
+- **Sanitization** with [`ammonia`](https://crates.io/crates/ammonia): a tag allowlist, a per-tag attribute allowlist plus a small set of generic attributes (`class`, `lang`, `title`, `role` and common `aria-*`), and URL schemes limited to `http`, `https` and `mailto`. Content-supplied `id` attributes are removed to avoid named-property DOM clobbering. Event-handler attributes, `style`, `script`, `iframe`, `object`, `embed`, `svg` and `form` are not allowed. Links get `rel="noopener noreferrer"`. Sanitization is parser/allowlist based; harmless strings such as `onclick=` in a code sample are not treated as executable markup.
 - **Templating** with [`minijinja`](https://crates.io/crates/minijinja), HTML-autoescaped by default. Plain values (titles, descriptions, author, attributes, field text) go through autoescaping. Values the engine marks as pre-escaped (`from_safe_string`) are listed under [What is marked safe](#what-is-marked-safe).
 - **Feature flags** in `xroutrz.toml` gate their outputs (see [Configuration](#configuration)). `syntax_highlight` adds escaped token spans to fenced Markdown code blocks; it is a lightweight lexer, not a full compiler-aware highlighter.
 - **Asset formatting.** With `format_assets` enabled, standalone CSS and JavaScript assets are formatted during the build. Eligible inline CSS and JavaScript in generated HTML are also formatted.
-- **Publishing** is staged. A build writes to `.xroutrz-staging/`, and a non-empty staging directory is moved to `dist/` after the previous `dist/` is renamed to `dist.backup`. If the final rename fails, the backup is restored. A *failed* build never touches `dist/`. If the process is killed after `dist/` was moved to `dist.backup` but before the new build was moved into place, the next `build` (or `serve`) restores `dist/` from `dist.backup` automatically before doing anything else.
+- **Publishing** is staged. A build writes to `.xroutrz-staging/`, flushes staged files and directories where supported, then renames the previous `dist/` to `dist.backup` before moving the new tree into place. If the final rename fails, the backup is restored. If a process stops after the old `dist/` has been moved but before the new tree is installed, the next `build` (or `serve`) restores `dist/` from `dist.backup`. Directory syncing and rename durability vary by platform and filesystem; this improves crash recovery but is not a universal power-loss guarantee.
+
+- **Template runtime restrictions.** Theme templates run in MiniJinja, not as native code. The template environment exposes no filesystem, process-execution, environment-variable, or network functions. Template loading is confined to the active theme's `layouts/` and `components/` roots; absolute paths, traversal, and symlinks resolving outside those roots are rejected. HTML/XML templates autoescape ordinary values. Engine-created safe strings are reserved for sanitized content or generated markup; trusted theme templates can also deliberately bypass escaping with MiniJinja's safe-value features.
+- **Explicit trust boundaries.** Content is untrusted data and is schema-validated, sanitized where HTML is accepted, and autoescaped when inserted into templates. Theme templates and their assets are trusted project code: templates can deliberately use MiniJinja's safe-value features to emit markup, and theme JavaScript/CSS is published to the site. Xroutrz does not execute theme templates as operating-system programs.
+- **Output integrity.** Every successful build writes `dist/integrity.json`, containing SHA-256 digests and byte sizes for generated files (excluding the manifest itself). Run `xroutrz verify` to check the published files against that inventory. When asset fingerprinting is enabled, generated HTML also carries browser Subresource Integrity (SRI) metadata for protected local scripts and stylesheets. Browsers check these hashes when fetching resources; `xroutrz verify` independently checks the output tree against the manifest. Neither mechanism authenticates the HTML or manifest themselves.
 
 ## Commands
 
@@ -31,6 +35,7 @@ You write content as XML. A theme supplies a RELAX NG schema, a skeleton and HTM
     xroutrz build [--project <dir>]          Build the site to dist/
     xroutrz serve [--project <dir>] [--port] Build, serve dist/, and rebuild when content, themes or schemas change (default port 8080)
     xroutrz clean [--project <dir>]          Remove dist/, .xroutrz-staging/ and any leftover dist.backup
+    xroutrz verify [--project <dir>]         Verify dist/ against its SHA-256 integrity manifest
 
 `--project` defaults to the current directory. `serve` refuses to start when `dev_server = false`.
 
@@ -81,6 +86,7 @@ not copied. Symbolic links are skipped.
     [content]
     model = "structured"     # "structured" or "pages"
 
+
     [features]
     markdown = true
     html_minify = false
@@ -95,14 +101,14 @@ not copied. Symbolic links are skipped.
     [theme]
     name = "default"
 
-- `routing` and `[content] model` are independent. The routing-aware metadata outputs have regression tests, but the full rendered HTML for all four combinations is not yet covered end-to-end.
+- `routing` and `[content] model` are independent. An end-to-end regression test builds all four combinations (`structured`/`pages` × `spa`/`multi`), including subdirectory URLs, blog articles, media assets, RSS, sitemap and search-index output.
 - `base_url` must parse as an absolute HTTP(S) URL with a host. Credentials, query strings, fragments, whitespace, control characters and unsafe delimiters are rejected at load time.
 - `author` appears in `<meta name="author">` and in the default theme's footer.
 - `html_minify` applies to both content models and defaults to `false`. With minification disabled, Xroutrz formats structural HTML with four-space indentation while preserving tag markup, attributes, entities and inline text. Eligible inline CSS and JavaScript are formatted separately. Preformatted blocks, textareas, titles, SVG and MathML contents are preserved. If embedded formatting fails, the original content is retained. Set `html_minify = true` to minify output instead.
 - `format_assets` defaults to `true` and formats standalone CSS and JavaScript assets copied from theme assets and `static/`. Supported extensions are `.css`, `.js`, `.mjs` and `.cjs`. Set it to `false` to copy these assets unchanged. This setting does not disable formatting of eligible inline CSS and JavaScript in generated HTML. If asset formatting fails, the original asset is copied unchanged.
-- The built-in default theme emits Xroutrz generator/version, theme/version, canonical and Open Graph metadata. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) work with both content models. In `multi` routing, the sitemap lists each page; in `spa` routing, it lists the single HTML document. RSS and search-index entries link to section anchors in SPA mode. These outputs are generated at the page/section level; individual blog articles and media files are not separate entries.
+- The built-in default theme emits Xroutrz generator/version, theme/version, canonical and Open Graph metadata. `sitemap` (`sitemap.xml`), `rss` (`rss.xml`) and `search_index` (`search-index.json`) work with both content models. In `multi` routing, the sitemap lists generated pages, blog articles and media assets; in `spa` routing, it lists the SPA document plus standalone blog articles and media assets. RSS includes pages and blog articles but excludes individual media files. The search index includes pages, blog articles and media asset filenames/types. Client-side content loaded later (for example, feed previews) is not resolved by the generator.
 - `markdown` is used by the `pages` model and Markdown blog entries; setting it to `false` rejects either kind of Markdown source.
-- `asset_fingerprint` renames copied assets to `name-<8-char sha256>.ext`. It does not rewrite references to them in templates or content, so reference the fingerprinted name yourself.
+- `asset_fingerprint` defaults to `false`. When enabled, Xroutrz computes full 64-character SHA-256 fingerprints for supported assets after formatting and copying. It writes `name.<64-hex-sha256>.ext` copies and rewrites recognized same-origin local references in generated HTML and CSS. CSS `url()` references and `@import` dependencies are processed recursively; cyclic import edges retain their original aliases. Same-origin absolute and scheme-relative URLs are supported, while external URLs and arbitrary JavaScript strings or imports are not rewritten. Original asset paths remain as compatibility aliases, and the generated media manifest is updated to use fingerprinted media filenames. Protected local script and stylesheet references receive SRI metadata (`integrity` and `crossorigin="anonymous"`). Xroutrz also injects a small inline failure handler before protected resources so visitors receive an error screen when a protected resource fails to load or verify. SRI is applied to protected script and stylesheet references, not every fingerprinted asset. Images, fonts and other static assets receive fingerprinted filenames but do not receive browser SRI attributes.
 
 ## Theme layout
 
@@ -125,7 +131,9 @@ not copied. Symbolic links are skipped.
 
 Theme loading rejects a missing `theme.toml` and schema references that traverse outside the theme directory.
 
-Theme layouts can use the `generator` global (`Xroutrz <version>`), the `theme.name` and `theme.version` metadata, and the `rss_enabled` boolean. The built-in default theme publishes these values as generator/theme metadata and includes an RSS alternate link only when RSS generation is enabled.
+Theme layouts can use the `generator` global (`Xroutrz <version>`), the `theme.name` and `theme.version` metadata, the `rss_enabled` boolean, and `site_root` (the path prefix from `base_url`). The `site_url` filter prefixes local root-relative URLs with that path. Browser-relative URLs, query-only references and fragments keep their normal URL-resolution behavior; protocol-relative URLs and the supported external schemes `http`, `https`, `mailto`, `tel` and `ftp` are preserved. It does not rewrite URLs inside raw HTML, imported documents, CSS or JavaScript; themes should apply it to their own generated asset/navigation URLs. The built-in default theme uses it for its links and assets.
+
+Blog articles have an optional theme hook at `components/blog-article.html`. It receives `article_title`, `article_body`, `article_date`, `article_file`, `article_url` and `back_url`. `article_body` is sanitized HTML; all other values are ordinary data and remain subject to MiniJinja autoescaping. A theme can render any structure it wants. If the component is absent, Xroutrz emits a minimal semantic navigation link and `<article>` wrapper without default-theme classes or JavaScript hooks. If the component exists but cannot be rendered, the build fails instead of silently falling back.
 
 ## Structured content model
 
@@ -145,7 +153,7 @@ The root element is `<site>`:
 - `<section name="X">`: `X` must be in the theme's `supported_sections` and must use only ASCII letters, digits, `-` or `_`. Section names are unique case-insensitively because they become URL slugs. They also cannot collide with an extra layout route such as `blogs.html` or `media.html`. Unknown names are rejected with a readable error. Note that the schema is validated first, so a schema error can appear before the section-name error.
 - `enabled="false"` on a section or any element skips it and its subtree. The values `false`, `0` and `no` all disable; anything else (or no attribute) means enabled.
 - `<title>` in a section is the section title (nav and header). `<meta>` is an optional subtitle.
-- The theme's `content.rng` is the authoritative list of allowed elements. The default theme's vocabulary includes `entry`, `card-grid`, `home-grid`, `home-columns`, `feed-panel`, `paragraph`, `heading`, `list`/`item`, `link`, `avatar`, `hero`, `media`, `table`, `empty-note` and `raw-html`.
+- The theme's `content.rng` is the authoritative list of allowed elements. The default theme's vocabulary includes `entry`, `card-grid`, `home-grid`, `home-columns`, `feed-panel`, `paragraph`, `heading`, `list`/`item`, `link`, `avatar`, `hero`, `media`, `table`, `empty-note` and `raw-html`. Default-theme paragraphs support mixed inline text and nested `strong`, `em`, `code` and `link` components.
 
 ### Field vs. component rule
 
@@ -155,7 +163,7 @@ The root element is `<site>`:
 
 Component tags may contain hyphens (`card-grid`). Field tags must use underscores (`hero_title`), because minijinja variable names cannot contain hyphens.
 
-A component template normally uses `{{ title }}` for a field and `{{ slot | safe }}` for rendered children.
+A component template normally uses `{{ title }}` for a field and `{{ slot | safe }}` for rendered children. Mixed inline text is escaped by the renderer before it is placed in `slot`; rendered child components are already template output.
 
 ### `<raw-html>`
 
@@ -178,24 +186,25 @@ Values passed to minijinja with `from_safe_string` skip autoescaping. In this ve
 
 | Value | Source |
 |---|---|
-| Page and section bodies, `content`, `slot`, `raw` | Output of the sanitizer or of engine-rendered templates |
-| `canonical`, nav `url` | Built from the validated `base_url` and slug |
+| Page and section bodies, `content`, `slot`, `raw`, `article_body` | Output of the sanitizer or of engine-rendered templates |
+| `canonical`, nav `url` | Generated from the validated `base_url` and route/file path |
+| URLs returned by `site_url` | The filter applies the configured site-root prefix, rejects unsafe URI schemes, and HTML-escapes attribute metacharacters before marking the result safe. |
 | `canonical` (pages model) | The page's `<meta><canonical>` if present. It is validated when parsed: it must be empty, a valid absolute HTTP(S) URL with a host and no credentials, or a root-relative path (`/about/`). Protocol-relative values and unsafe characters are rejected. Surrounding whitespace is trimmed. |
 
 ## Known limitations
 
-- **Publish is not power-loss-safe.** Process crashes and failed renames are handled (see [Design](#design)). Power loss or a filesystem that does not make renames durable can still leave `dist/` or `dist.backup` in an inconsistent state. Deploy from a copy if downtime matters.
-- **Themes are trusted input.** Sanitization applies to content, not to themes. A theme's layouts and component templates are not sandboxed. They control the generated HTML and can render values without escaping them (for example with the `safe` filter), and the theme's JavaScript and other assets are copied to `dist/` and run in visitors' browsers. Only use themes you have read or trust.
-- **`base_url` and absolute page canonicals are parsed as URLs.** Only absolute HTTP(S) URLs with a host are accepted; credentials are rejected. `base_url` also rejects query strings and fragments. Page canonicals may be valid absolute HTTP(S) URLs or root-relative paths. A `base_url` path prefix is used in generated canonical/feed URLs, but the built-in theme templates still use root-relative asset and navigation paths; subdirectory deployment is therefore not fully supported.
-- **No build isolation.** Xroutrz does not run builds in a sandbox. It reads and writes with the permissions of the user running it. Theme, asset and template loading have path-traversal checks, but treat those as defense in depth, not isolation. Do not run it against projects or themes from untrusted sources, and never with elevated privileges.
-- **Unexpected theme assets can be published.** Files under `themes/<name>/assets/` are generally copied into `dist/`. Common editor backups (`*.orig`, `*.bak`, `*.bak-*`, `*~`, `*.swp`, `*.tmp`) are skipped, but other unintended files are not; review the assets directory before deploying.
-- **Sanitizer strictness.** `id` is allowed on every tag, which permits DOM clobbering by content authors. The post-sanitization string check scans plain text too, so content that merely mentions `onclick=` or `style=` (for example in a code sample) fails the build.
-- **Dev server.** `xroutrz serve` checks the requested path against `dist/` before opening it, so a file swapped for a symlink between the check and the read could be served. This matters only for the local dev server; do not expose it publicly.
-- **Fingerprinting** renames files but does not update references.
-- **Syntax highlighting is intentionally lightweight.** It recognizes common token categories in fenced code blocks (keywords, strings, numbers, comments, literals and type-like identifiers). It is not language-complete and does not replace a compiler-aware highlighter.
-- **Search-index scope.** The search index is generated at build time from rendered page/section HTML. Client-side content loaded later (for example, feed previews initially showing `Loading...`) is not resolved by the generator. Individual blog articles and media files are not indexed as separate entries.
-- **Escaping style.** minijinja emits `&#x27;` for `'` and `&#x2f;` for `/`. Browsers decode both identically. The engine does not override the escape function, because that would require manual escaping at every insertion point.
-- **Inline elements.** Structured elements are text-only except for the container elements (`table`, `list`, `card-grid`, `home-grid`, `home-columns`, `empty-note`, `entry`). Use `<raw-html>` for inline markup such as `<code>`.
+- **Power-loss durability is best-effort.** Xroutrz flushes staged files and, on Unix, attempts to sync directories before/after publication renames. Some platforms/filesystems do not support directory syncing or may not make rename durability guarantees. Process-crash recovery is supported; an abrupt power loss can still leave `dist/` or `dist.backup` in an unexpected state.
+- **Theme templates are trusted code.** MiniJinja templates do not receive filesystem, process-execution, environment-variable, or network APIs, and their loader is confined to the theme template roots. However, templates control generated markup and can deliberately bypass autoescaping with safe-value features. Theme JavaScript and other assets are copied to `dist/` and execute in visitors' browsers. Review themes before using them.
+- **No build isolation.** Builds run with the current user's filesystem permissions. Path checks are defense in depth, not an OS sandbox. Do not build untrusted projects/themes, and never run Xroutrz with elevated privileges.
+- **Subdirectory deployment and custom themes.** The built-in default theme uses `site_url` for its root-relative links/assets, and `xroutrz serve` mounts the configured `base_url` path prefix. Custom themes must apply `site_url` to their own local URLs. URLs embedded in raw HTML, imported HTML/CSS/JavaScript, authored CSS or authored JavaScript are not rewritten automatically.
+- **Asset filtering is conservative, not an allowlist.** Common source-control/dependency directories, editor backups, temporary files, and recognizable secret-key files are skipped. Other regular files under `themes/<name>/assets/` or `static/` can still be published; review those directories before deploying.
+- **Fingerprinting coverage.** Asset fingerprinting rewrites recognized local references in generated HTML, CSS `url()` values and CSS `@import` dependencies. CSS imports are processed recursively; cyclic import edges retain their original aliases. Same-origin absolute and scheme-relative URLs are supported. External URLs and arbitrary JavaScript strings or imports are not rewritten. Original asset paths remain as compatibility aliases. `integrity.json` is a local build-output inventory, not a digital signature. Browser SRI applies to protected script and stylesheet references and depends on trusting the HTML containing their integrity metadata. The injected failure handler is inline JavaScript and may be blocked by a strict Content Security Policy that does not permit it.
+- **Dev-server filesystem race.** `xroutrz serve` binds to `127.0.0.1`, decodes and validates request paths, canonicalizes the requested file, checks that it remains inside `dist/`, and reads the canonicalized path. It is a local development server, not a hardened file server: a concurrent filesystem change to the canonical path between checking and opening can still race. Do not expose it to a network or use it to serve untrusted output.
+- **Sanitizer scope.** Content-supplied `id` attributes are stripped to avoid DOM clobbering. The sanitizer uses parsed HTML allowlists and does not reject harmless text merely because it contains strings such as `onclick=` or `style=`. Themes remain trusted input and are not sanitized.
+- **Syntax highlighting is intentionally lightweight.** It recognizes common token categories in fenced Markdown code blocks (keywords, strings, numbers, comments, literals and type-like identifiers). It is not language-complete and does not replace a compiler-aware highlighter.
+- **Search-index scope.** Page/section HTML, individual blog articles and media assets are indexed at build time. Media entries contain filename/title and media type metadata, not image understanding or OCR. Client-side content loaded later (for example feed previews fetched by JavaScript) is not resolved by the generator.
+- **Escaping style.** Ordinary MiniJinja output may emit numeric entities such as `&#x27;` for `'` and `&#x2f;` for `/`; browsers decode them identically. The `site_url` filter is a deliberate exception: it returns an HTML-attribute-escaped URL (escaping `&`, quotes, `<` and `>`) so URL paths remain readable while remaining safe in quoted attributes.
+- **Structured inline vocabulary.** The default schema supports nested inline `strong`, `em`, `code` and `link` elements inside paragraphs. It is not a general HTML authoring language; use `<raw-html>` for other allowed markup. The active theme can define a different schema and component set.
 
 ## Tests
 
@@ -208,7 +217,17 @@ The source includes regression tests for:
 - HTTP(S) `base_url` validation and rejection of malformed, credential-bearing or unsafe URLs
 - Markdown code-block highlighting, optional behavior and HTML escaping
 - URL-safe slugs and duplicate page/section rejection (case-insensitive)
-- Sitemap routing, RSS links and plain-text search-index output
+- Sitemap, RSS and search-index output for pages, blog articles and media assets
+- Theme-owned optional blog-article templates and legacy semantic fallback
+- End-to-end builds for both content models and both routing modes, including subdirectory URLs and generated feature indexes
+- Subdirectory URL generation and development-server path mounting
+- Sanitizer handling of DOM IDs and security-looking plain text
+- Asset filtering, symbolic-link handling and publishing recovery
+- SHA-256 asset fingerprint generation and compatibility alias preservation
+- HTML/CSS reference rewriting, same-origin URL resolution, srcset handling and recursive CSS imports
+- CSS import cycle handling and traversal rejection
+- Browser SRI metadata generation and global protected-resource failure fallback injection
+- Integrity manifest verification, including modified and unlisted file detection
 - Website import path and copy behavior
 
 Run `cargo clippy --all-targets -- -D warnings` as an additional static check. Tests should be rerun with the toolchain and dependency versions used for release builds.

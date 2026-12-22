@@ -1,0 +1,6 @@
+<a class="back-link" href="{{ back_url | site_url }}" data-back>← Back</a>
+<article class="blog-article prose">
+  <h1>{{ article_title }}</h1>
+  {% if article_date %}<p class="entry-meta">{{ article_date }}</p>{% endif %}
+  {{ article_body | safe }}
+</article>

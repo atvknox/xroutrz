@@ -49,4 +49,9 @@ pub enum Commands {
         #[arg(short, long, default_value = ".")]
         project: PathBuf,
     },
+    /// Verify published files against dist/integrity.json
+    Verify {
+        #[arg(short, long, default_value = ".")]
+        project: PathBuf,
+    },
 }
