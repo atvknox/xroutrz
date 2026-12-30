@@ -43,3 +43,28 @@
     outline: 1px solid var(--white);
     outline-offset: 4px;
 }
+/* Responsive layout overrides */
+@media (max-width: 900px) {
+    .home-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 680px) {
+    .home-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .cards-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .home-columns > * {
+        min-width: 0;
+    }
+
+    .card {
+        width: 100%;
+        min-width: 0;
+    }
+}
