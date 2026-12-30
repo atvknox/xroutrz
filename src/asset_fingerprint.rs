@@ -118,6 +118,67 @@ pub fn fingerprint_output_tree(root: &Path, base_url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Message shown to visitors with JavaScript disabled. Rendered by the browser
+/// because <noscript> content is only shown when scripting is off. Since the
+/// app content lives inside a <template> that requires JS to instantiate, no
+/// other part of the page is visible without JS — this is the only thing a
+/// no-JS visitor sees.
+const NOSCRIPT_BANNER: &str = r###"<noscript>
+  <style>
+    #xroutrz-nojs {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      display: block;
+      color-scheme: dark;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    #xroutrz-nojs *, #xroutrz-nojs *::before, #xroutrz-nojs *::after { box-sizing: border-box; }
+    #xroutrz-nojs .backdrop {
+      width: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: #000;
+      color: #c8c8c8;
+    }
+    #xroutrz-nojs .panel {
+      width: min(100%, 560px);
+      padding: clamp(20px, 4vw, 32px);
+      border: 1px solid #555;
+      border-radius: 10px;
+      background: #0b0b0b;
+    }
+    #xroutrz-nojs h1 {
+      margin: 0 0 16px;
+      color: #fff;
+      font-size: clamp(18px, 3.2vw, 22px);
+      font-weight: 700;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+    }
+    #xroutrz-nojs p {
+      margin: 0 0 14px;
+      color: #c8c8c8;
+      font-size: 13.5px;
+      line-height: 1.7;
+    }
+    #xroutrz-nojs p:last-child { margin-bottom: 0; }
+  </style>
+  <div id="xroutrz-nojs">
+    <div class="backdrop">
+      <main class="panel" role="alert">
+        <h1>JavaScript is required for this site</h1>
+        <p>This site refuses to run without JavaScript. Its content is loaded and verified by a boot script before it is shown, and that script cannot run with scripting disabled.</p>
+        <p>Enable JavaScript and reload the page. If you cannot, the site cannot serve you.</p>
+      </main>
+    </div>
+  </div>
+</noscript>"###;
+
 const FATAL_SCREEN_MARKUP: &str = r###"<div id="xroutrz-fatal" hidden>
   <style>
     #xroutrz-fatal {
@@ -200,7 +261,7 @@ const FATAL_SCREEN_MARKUP: &str = r###"<div id="xroutrz-fatal" hidden>
     <main class="panel" role="alert" aria-labelledby="xroutrz-fatal-title">
       <h1 id="xroutrz-fatal-title">Looks like there&#39;s a problem with this site</h1>
       <p>The page at <span data-xroutrz-fatal-origin>this address</span> did not load one of its files. The reason is one of:</p>
-      <ul>
+      <ul data-xroutrz-fatal-causes>
         <li>the file&#39;s hash did not match what the page expected;</li>
         <li>the file is missing from the server;</li>
         <li>the network request failed;</li>
@@ -301,6 +362,14 @@ const BOOT_SHELL_SCRIPT_TEMPLATE: &str = r###"<script data-xroutrz-boot-shell>
 
     function recreateInlineScripts(root) {
         root.querySelectorAll('script').forEach((old) => {
+            // Template-embedded <script src> would bypass the boot shell's
+            // pinned-list verification. Skip them (the pinned scripts are
+            // injected separately with integrity+crossorigin).
+            if (old.hasAttribute('src')) {
+                console.warn('[xroutrz] skipping template-embedded script src:', old.getAttribute('src'));
+                old.remove();
+                return;
+            }
             const s = document.createElement('script');
             for (const attr of old.attributes) s.setAttribute(attr.name, attr.value);
             s.text = old.textContent;
@@ -366,7 +435,39 @@ const BOOT_SHELL_SCRIPT_TEMPLATE: &str = r###"<script data-xroutrz-boot-shell>
         document.body.style.width = '100%';
     }
 
-    if (!window.crypto || !crypto.subtle) { showFatal(); return; }
+    function showInsecure() {
+        const fatal = document.getElementById('xroutrz-fatal');
+        if (!fatal) return;
+        fatal.hidden = false;
+        const title = fatal.querySelector('h1');
+        if (title) title.textContent = 'This site requires HTTPS';
+        const paragraphs = fatal.querySelectorAll('p');
+        if (paragraphs.length > 0) {
+            paragraphs[0].textContent = 'This site verifies its files with a cryptographic digest before showing content. That check requires a secure connection (HTTPS).';
+        }
+        if (paragraphs.length > 1) {
+            paragraphs[1].textContent = 'Open this page over https:// to continue. If you cannot, contact the site administrator.';
+        }
+        const causes = fatal.querySelector('[data-xroutrz-fatal-causes]');
+        if (causes) causes.remove();
+        const code = fatal.querySelector('[data-xroutrz-fatal-resource]');
+        if (code) code.remove();
+        const origin = fatal.querySelector('[data-xroutrz-fatal-origin]');
+        if (origin) origin.textContent = location.host || location.hostname || 'this address';
+        const reload = fatal.querySelector('[data-xroutrz-reload]');
+        if (reload) reload.addEventListener('click', () => window.location.reload());
+        const de = document.documentElement;
+        de.style.overflow = 'hidden';
+        de.style.overflowY = 'hidden';
+        document.body.style.overflow = 'hidden';
+        document.body.style.overflowY = 'hidden';
+        document.body.style.position = 'fixed';
+        document.body.style.inset = '0';
+        document.body.style.width = '100%';
+        window.scrollTo(0, 0);
+    }
+
+    if (!window.crypto || !crypto.subtle) { showInsecure(); return; }
     run().catch((err) => {
         console.error('[xroutrz] boot verification failed:', err);
         showFatal();
@@ -394,7 +495,16 @@ fn wrap_with_boot_shell(html: &str, protected: &[ProtectedResource]) -> String {
     let Some(body_close_start) = find_close_tag(html, "body", body_open_end + 1) else {
         return html.to_string();
     };
-    let body_inner = &html[body_open_end + 1..body_close_start];
+    let body_inner_raw = &html[body_open_end + 1..body_close_start];
+    // Hoist the default theme's no-JS gate (#nojs-ok + .nojs-gate) out of the
+    // template into the live body so the <noscript> CSS in <head> can see it
+    // and show the gate for no-JS users. If the theme has no gate, this is a
+    // no-op and body_inner equals body_inner_raw.
+    // Theme gate hoisting disabled: the shell's NOSCRIPT_BANNER is the only
+    // no-JS message. The gate markup stays in the template (inert) rather than
+    // being extracted and discarded.
+    let nojs_prefix = String::new();
+    let body_inner = body_inner_raw.to_string();
 
     let pinned_json = {
         let items: Vec<String> = protected.iter().map(|r| {
@@ -406,13 +516,15 @@ fn wrap_with_boot_shell(html: &str, protected: &[ProtectedResource]) -> String {
     };
     let boot = BOOT_SHELL_SCRIPT_TEMPLATE.replace("__XROUTRZ_PINNED__", &pinned_json);
 
-    let mut out = String::with_capacity(html.len() + FATAL_SCREEN_MARKUP.len() + boot.len() + 64);
+    let mut out = String::with_capacity(html.len() + FATAL_SCREEN_MARKUP.len() + boot.len() + nojs_prefix.len() + 64);
     out.push_str(&html[..=body_open_end]);
     out.push_str(FATAL_SCREEN_MARKUP);
+    out.push_str(NOSCRIPT_BANNER);
+    // nojs_prefix (theme gate) suppressed: the shell's NOSCRIPT_BANNER is the only no-JS message.
     out.push_str(&boot);
     out.push_str(INTEGRITY_FAILURE_FALLBACK);
     out.push_str("<template id=\"xroutrz-app-template\">");
-    out.push_str(body_inner);
+    out.push_str(&body_inner);
     out.push_str("</template>");
     out.push_str(&html[body_close_start..]);
     out
@@ -1796,6 +1908,7 @@ mod tests {
         assert!(html.contains("sha256-"), "pinned list must include digests");
         assert!(html.contains("data-xroutrz-integrity-fallback"));
         assert!(html.contains("Unknown protected file"));
+        assert!(html.contains("xroutrz-nojs"), "no-JS banner must be emitted in the shell");
         assert!(html.contains("de.style.overflow = 'hidden'"),
             "fatal screen must lock scrolling on documentElement");
         assert!(html.contains("document.body.style.position = 'fixed'"),
