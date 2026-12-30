@@ -110,13 +110,108 @@ pub fn fingerprint_output_tree(root: &Path, base_url: &str) -> Result<()> {
         let source = fs::read_to_string(path).map_err(|error| {
             SsgError::Asset(format!("Cannot read HTML {}: {}", path.display(), error))
         })?;
-        let rewritten = rewrite_html(&source, &relative, &fingerprints, &site_prefix, base_url);
-        let rewritten = inject_integrity_failure_fallback(&rewritten);
+        let (rewritten, protected) = rewrite_html(&source, &relative, &fingerprints, &site_prefix, base_url);
+        let rewritten = wrap_with_boot_shell(&rewritten, &protected);
         fs::write(path, rewritten)?;
     }
 
     Ok(())
 }
+
+const FATAL_SCREEN_MARKUP: &str = r###"<div id="xroutrz-fatal" hidden>
+  <style>
+    #xroutrz-fatal {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      display: block;
+      color-scheme: dark;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    #xroutrz-fatal[hidden] { display: none; }
+    #xroutrz-fatal *, #xroutrz-fatal *::before, #xroutrz-fatal *::after { box-sizing: border-box; }
+    #xroutrz-fatal .backdrop {
+      width: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      overflow: auto;
+      background: #000;
+      color: #c8c8c8;
+    }
+    #xroutrz-fatal .panel {
+      width: min(100%, 560px);
+      padding: clamp(20px, 4vw, 32px);
+      border: 1px solid #555;
+      border-radius: 10px;
+      background: #0b0b0b;
+    }
+    #xroutrz-fatal h1 {
+      margin: 0 0 16px;
+      color: #fff;
+      font-size: clamp(18px, 3.2vw, 22px);
+      font-weight: 700;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+    }
+    #xroutrz-fatal p {
+      margin: 0 0 14px;
+      color: #c8c8c8;
+      font-size: 13.5px;
+      line-height: 1.7;
+    }
+    #xroutrz-fatal code {
+      display: block;
+      margin: 0 0 16px;
+      padding: 10px 12px;
+      overflow-wrap: anywhere;
+      border: 1px solid #333;
+      border-radius: 6px;
+      background: #111;
+      color: #bbb;
+      font-size: 12px;
+    }
+    #xroutrz-fatal ul {
+      margin: 0 0 16px;
+      padding-left: 20px;
+      color: #a8a8a8;
+      font-size: 12.5px;
+      line-height: 1.75;
+    }
+    #xroutrz-fatal li { margin: 0 0 2px; }
+    #xroutrz-fatal button {
+      padding: 8px 14px;
+      border: 1px solid #888;
+      border-radius: 5px;
+      background: #111;
+      color: #eee;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #xroutrz-fatal button:hover { background: #eee; color: #090909; }
+    #xroutrz-fatal button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  </style>
+  <div class="backdrop">
+    <main class="panel" role="alert" aria-labelledby="xroutrz-fatal-title">
+      <h1 id="xroutrz-fatal-title">Looks like there&#39;s a problem with this site</h1>
+      <p>The page at <span data-xroutrz-fatal-origin>this address</span> did not load one of its files. The reason is one of:</p>
+      <ul>
+        <li>the file&#39;s hash did not match what the page expected;</li>
+        <li>the file is missing from the server;</li>
+        <li>the network request failed;</li>
+        <li>the browser blocked it.</li>
+      </ul>
+      <code data-xroutrz-fatal-resource>Unknown protected file</code>
+      <p>None of these can be fixed from the client side. If this keeps happening, contact the site administrator.</p>
+      <button type="button" data-xroutrz-reload>Reload page</button>
+    </main>
+  </div>
+</div>"###;
 
 const INTEGRITY_FAILURE_FALLBACK: &str = r###"<script data-xroutrz-integrity-fallback>
 (() => {
@@ -125,18 +220,9 @@ const INTEGRITY_FAILURE_FALLBACK: &str = r###"<script data-xroutrz-integrity-fal
     let displayed = false;
 
     function isProtectedResource(resource) {
-        if (!(resource instanceof Element) || !resource.hasAttribute('integrity')) {
-            return false;
-        }
-
-        if (resource instanceof HTMLScriptElement) {
-            return resource.hasAttribute('src');
-        }
-
-        if (!(resource instanceof HTMLLinkElement) || !resource.hasAttribute('href')) {
-            return false;
-        }
-
+        if (!(resource instanceof Element) || !resource.hasAttribute('integrity')) return false;
+        if (resource instanceof HTMLScriptElement) return resource.hasAttribute('src');
+        if (!(resource instanceof HTMLLinkElement) || !resource.hasAttribute('href')) return false;
         const relations = resource.relList;
         const preloadType = resource.as.toLowerCase();
         return relations.contains('stylesheet')
@@ -148,293 +234,249 @@ const INTEGRITY_FAILURE_FALLBACK: &str = r###"<script data-xroutrz-integrity-fal
     function showFailure(resource) {
         if (displayed) return;
         displayed = true;
-
-        const host = document.createElement('div');
-        host.id = 'xroutrz-integrity-failure';
-
-        const shadow = host.attachShadow({ mode: 'open' });
-        const style = document.createElement('style');
-        style.textContent = `
-            :host {
-                all: initial;
-                position: fixed;
-                inset: 0;
-                z-index: 2147483647;
-                display: block;
-                color-scheme: dark;
-            }
-            *, *::before, *::after { box-sizing: border-box; }
-            .backdrop {
-                width: 100%;
-                min-height: 100vh;
-                min-height: 100dvh;
-                display: grid;
-                place-items: center;
-                padding: 24px;
-                overflow: auto;
-                background: #050505;
-                color: #ededed;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            }
-            .panel {
-                width: min(100%, 640px);
-                padding: clamp(24px, 5vw, 40px);
-                border: 1px solid #555;
-                border-radius: 10px;
-                background: #0b0b0b;
-                box-shadow: 0 24px 80px rgb(0 0 0 / 55%);
-            }
-            .status {
-                margin: 0 0 12px;
-                color: #ff7777;
-                font-size: 12px;
-                font-weight: 700;
-                letter-spacing: .12em;
-            }
-            h1 {
-                margin: 0 0 18px;
-                color: #fff;
-                font-size: clamp(24px, 5vw, 34px);
-                line-height: 1.15;
-                overflow-wrap: anywhere;
-            }
-            p {
-                margin: 0 0 14px;
-                color: #c8c8c8;
-                font-size: 14px;
-                line-height: 1.7;
-            }
-            .resource {
-                display: block;
-                margin: 18px 0;
-                padding: 12px;
-                overflow-wrap: anywhere;
-                border: 1px solid #333;
-                border-radius: 6px;
-                background: #111;
-                color: #ddd;
-                font-size: 12px;
-            }
-            button {
-                margin-top: 8px;
-                padding: 10px 16px;
-                border: 1px solid #888;
-                border-radius: 5px;
-                background: #eee;
-                color: #090909;
-                font: inherit;
-                font-size: 13px;
-                font-weight: 700;
-                cursor: pointer;
-            }
-            button:hover { background: #fff; }
-            button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
-        `;
-
-        const backdrop = document.createElement('div');
-        backdrop.className = 'backdrop';
-
-        const panel = document.createElement('main');
-        panel.className = 'panel';
-        panel.setAttribute('role', 'alert');
-        panel.setAttribute('aria-labelledby', 'xroutrz-integrity-title');
-
-        const status = document.createElement('p');
-        status.className = 'status';
-        status.textContent = 'RESOURCE INTEGRITY FAILURE';
-
-        const heading = document.createElement('h1');
-        heading.id = 'xroutrz-integrity-title';
-        heading.textContent = 'UNTRUSTED RESOURCE';
-
-        const explanation = document.createElement('p');
-        explanation.textContent =
-            'A protected script or stylesheet failed to load or did not match its expected SHA-256 digest.';
-
-
-        const resourceLabel = document.createElement('code');
-        resourceLabel.className = 'resource';
-        let resourceName = resource.getAttribute('src')
-            || resource.getAttribute('href')
-            || 'Unknown protected resource';
-        try {
-            const pathname = new URL(resourceName, document.baseURI).pathname;
-            resourceName = pathname.split('/').filter(Boolean).pop() || pathname || resourceName;
-        } catch {
-            // Keep the original attribute value if it is not a valid URL.
+        const fatal = document.getElementById('xroutrz-fatal');
+        if (!fatal) return;
+        fatal.hidden = false;
+        const origin = fatal.querySelector('[data-xroutrz-fatal-origin]');
+        if (origin) origin.textContent = location.host || location.hostname || 'this address';
+        const code = fatal.querySelector('[data-xroutrz-fatal-resource]');
+        if (code && resource) {
+            let name = resource.getAttribute('src') || resource.getAttribute('href')
+                || 'Unknown protected resource';
+            try {
+                const pathname = new URL(name, document.baseURI).pathname;
+                name = pathname.split('/').filter(Boolean).pop() || pathname || name;
+            } catch (_) {}
+            code.textContent = name;
         }
-        resourceLabel.textContent = resourceName;
-
-        const advice = document.createElement('p');
-        advice.textContent =
-            'Reload the page. If this keeps happening, contact the site administrator.';
-
-        const reload = document.createElement('button');
-        reload.type = 'button';
-        reload.textContent = 'Reload page';
-        reload.addEventListener('click', () => window.location.reload());
-
-        panel.append(status, heading, explanation, resourceLabel, advice, reload);
-        backdrop.append(panel);
-        shadow.append(style, backdrop);
-        document.documentElement.append(host);
-        reload.focus();
+        const reload = fatal.querySelector('[data-xroutrz-reload]');
+        if (reload) reload.addEventListener('click', () => window.location.reload());
+        // Remove everything else in body except the fatal screen.
+        for (const child of Array.from(document.body.children)) {
+            if (child !== fatal) child.remove();
+        }
+        // Lock scrolling and reset to top so nothing scrolls behind the
+        // fixed-position fatal screen.
+        const de = document.documentElement;
+        de.style.overflow = 'hidden';
+        de.style.overflowY = 'hidden';
+        de.scrollTop = 0;
+        document.body.style.overflow = 'hidden';
+        document.body.style.overflowY = 'hidden';
+        window.scrollTo(0, 0);
+        document.body.style.position = 'fixed';
+        document.body.style.inset = '0';
+        document.body.style.width = '100%';
+        if (reload && reload.focus) reload.focus();
     }
 
-    function handleResourceError(event) {
-        if (isProtectedResource(event.target)) {
-            showFailure(event.target);
-        }
-    }
-
-    // Resource load errors do not bubble; capture them at the window.
-    window.addEventListener('error', handleResourceError, true);
+    window.addEventListener('error', (event) => {
+        if (isProtectedResource(event.target)) showFailure(event.target);
+    }, true);
 })();
 </script>
 "###;
 
-fn inject_integrity_failure_fallback(html: &str) -> String {
-    if html.contains("data-xroutrz-integrity-fallback") {
-        return html.to_string();
+const BOOT_SHELL_SCRIPT_TEMPLATE: &str = r###"<script data-xroutrz-boot-shell>
+(() => {
+    'use strict';
+    const PINNED = __XROUTRZ_PINNED__;
+    const DEADLINE_MS = 15000;
+
+    function b64(bytes) {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
     }
 
-    let Some(insertion_point) = find_first_integrity_resource_tag(html) else {
-        return html.to_string();
-    };
+    async function verifyOne(entry) {
+        const res = await fetch(entry.url, { cache: 'no-store', credentials: 'same-origin' });
+        if (!res.ok) throw new Error('fetch failed: ' + entry.url);
+        const buf = await res.arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const got = 'sha256-' + b64(new Uint8Array(digest));
+        if (got !== entry.integrity) throw new Error('integrity mismatch: ' + entry.url);
+        return new Uint8Array(buf);
+    }
 
-    let mut output = String::with_capacity(html.len() + INTEGRITY_FAILURE_FALLBACK.len());
-    output.push_str(&html[..insertion_point]);
-    output.push_str(INTEGRITY_FAILURE_FALLBACK);
-    output.push_str(&html[insertion_point..]);
-    output
+    function recreateInlineScripts(root) {
+        root.querySelectorAll('script').forEach((old) => {
+            const s = document.createElement('script');
+            for (const attr of old.attributes) s.setAttribute(attr.name, attr.value);
+            s.text = old.textContent;
+            old.replaceWith(s);
+        });
+    }
+
+    function activate(cssBytes, scriptEntries) {
+        const tpl = document.getElementById('xroutrz-app-template');
+        if (!tpl) throw new Error('missing app template');
+        const frag = tpl.content.cloneNode(true);
+        tpl.remove();
+        recreateInlineScripts(frag);
+        for (const e of scriptEntries) {
+            const s = document.createElement('script');
+            s.src = e.url;
+            s.integrity = e.integrity;
+            s.crossOrigin = 'anonymous';
+            frag.appendChild(s);
+        }
+        for (const bytes of cssBytes) {
+            const st = document.createElement('style');
+            st.setAttribute('data-xroutrz-protected-css', '');
+            st.textContent = new TextDecoder('utf-8').decode(bytes);
+            frag.prepend(st);
+        }
+        const fatal = document.getElementById('xroutrz-fatal');
+        if (fatal) fatal.remove();
+        document.body.replaceChildren(frag);
+    }
+
+    async function run() {
+        const cssEntries = PINNED.filter((e) => e.kind === 'css');
+        const scriptEntries = PINNED.filter((e) => e.kind === 'script');
+        const timeout = new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('timeout')), DEADLINE_MS));
+        const work = (async () => {
+            const cssBytes = await Promise.all(cssEntries.map(verifyOne));
+            await Promise.all(scriptEntries.map(verifyOne));
+            return cssBytes;
+        })();
+        const cssBytes = await Promise.race([work, timeout]);
+        activate(cssBytes, scriptEntries);
+    }
+
+    function showFatal() {
+        const fatal = document.getElementById('xroutrz-fatal');
+        if (!fatal) return;
+        fatal.hidden = false;
+        const origin = fatal.querySelector('[data-xroutrz-fatal-origin]');
+        if (origin) origin.textContent = location.host || location.hostname || 'this address';
+        // Lock scrolling and reset to top so nothing scrolls behind the
+        // fixed-position fatal screen.
+        const de = document.documentElement;
+        de.style.overflow = 'hidden';
+        de.style.overflowY = 'hidden';
+        de.scrollTop = 0;
+        document.body.style.overflow = 'hidden';
+        document.body.style.overflowY = 'hidden';
+        window.scrollTo(0, 0);
+        document.body.style.position = 'fixed';
+        document.body.style.inset = '0';
+        document.body.style.width = '100%';
+    }
+
+    if (!window.crypto || !crypto.subtle) { showFatal(); return; }
+    run().catch((err) => {
+        console.error('[xroutrz] boot verification failed:', err);
+        showFatal();
+    });
+})();
+</script>
+"###;
+
+#[derive(Clone, Debug)]
+struct ProtectedResource {
+    url: String,
+    integrity: String,
+    kind: ProtectedKind,
 }
 
-fn find_first_integrity_resource_tag(html: &str) -> Option<usize> {
-    let mut cursor = 0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProtectedKind { Css, Script }
 
-    while cursor < html.len() {
-        let relative_start = html[cursor..].find('<')?;
-        let start = cursor + relative_start;
+fn wrap_with_boot_shell(html: &str, protected: &[ProtectedResource]) -> String {
+    if protected.is_empty() || html.contains("data-xroutrz-boot-shell") {
+        return html.to_string();
+    }
+    let Some(body_open_start) = find_open_tag(html, "body") else { return html.to_string(); };
+    let Some(body_open_end) = find_tag_end(html, body_open_start) else { return html.to_string(); };
+    let Some(body_close_start) = find_close_tag(html, "body", body_open_end + 1) else {
+        return html.to_string();
+    };
+    let body_inner = &html[body_open_end + 1..body_close_start];
 
-        if html[start..].starts_with("<!--") {
-            let comment_end = html[start + 4..].find("-->")?;
-            cursor = start + 4 + comment_end + 3;
-            continue;
-        }
+    let pinned_json = {
+        let items: Vec<String> = protected.iter().map(|r| {
+            let kind = match r.kind { ProtectedKind::Css => "css", ProtectedKind::Script => "script" };
+            format!("{{\"url\":{},\"integrity\":{},\"kind\":\"{}\"}}",
+                json_escape(&r.url), json_escape(&r.integrity), kind)
+        }).collect();
+        format!("[{}]", items.join(","))
+    };
+    let boot = BOOT_SHELL_SCRIPT_TEMPLATE.replace("__XROUTRZ_PINNED__", &pinned_json);
 
-        let end = find_tag_end(html, start)?;
-        let tag = &html[start..=end];
-        let Some((name, closing)) = html_tag_name(tag) else {
-            cursor = end + 1;
-            continue;
-        };
+    let mut out = String::with_capacity(html.len() + FATAL_SCREEN_MARKUP.len() + boot.len() + 64);
+    out.push_str(&html[..=body_open_end]);
+    out.push_str(FATAL_SCREEN_MARKUP);
+    out.push_str(&boot);
+    out.push_str(INTEGRITY_FAILURE_FALLBACK);
+    out.push_str("<template id=\"xroutrz-app-template\">");
+    out.push_str(body_inner);
+    out.push_str("</template>");
+    out.push_str(&html[body_close_start..]);
+    out
+}
 
-        if !closing
-            && (name == "script" || name == "link")
-            && html_tag_has_attribute(tag, "integrity")
-        {
-            return Some(start);
-        }
-
-        cursor = end + 1;
-
-        // Do not mistake tag-like text inside inline JavaScript or CSS for HTML.
-        if !closing && (name == "script" || name == "style") {
-            let close_marker = format!("</{}", name);
-            let close_offset = find_ascii_case_insensitive(&html[cursor..], &close_marker)?;
-            cursor += close_offset;
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
+    out.push('"');
+    out
+}
 
+fn find_open_tag(html: &str, name: &str) -> Option<usize> {
+    let needle = format!("<{}", name);
+    let needle_bytes = needle.as_bytes();
+    let hay = html.as_bytes();
+    let mut cursor = 0;
+    while let Some(off) = hay[cursor..].iter().position(|&b| b == b'<') {
+        let start = cursor + off;
+        if hay.len() >= start + needle_bytes.len()
+            && hay[start..start + needle_bytes.len()]
+                .iter()
+                .zip(needle_bytes.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            let after = html[start + needle_bytes.len()..].chars().next();
+            if matches!(after, Some(c) if c.is_ascii_whitespace() || c == '>' || c == '/') {
+                return Some(start);
+            }
+        }
+        cursor = start + 1;
+    }
     None
 }
 
-fn html_tag_name(tag: &str) -> Option<(String, bool)> {
-    let inside = tag.strip_prefix('<')?.strip_suffix('>')?;
-    let trimmed = inside.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.starts_with('?') {
-        return None;
-    }
-
-    let closing = trimmed.starts_with('/');
-    let name_start = usize::from(closing);
-    let name_end = trimmed[name_start..]
-        .find(|character: char| character.is_ascii_whitespace() || matches!(character, '/' | '>'))
-        .map(|offset| name_start + offset)
-        .unwrap_or(trimmed.len());
-    if name_end <= name_start {
-        return None;
-    }
-
-    Some((trimmed[name_start..name_end].to_ascii_lowercase(), closing))
-}
-
-fn html_tag_has_attribute(tag: &str, wanted: &str) -> bool {
-    let Some(inside) = tag.get(1..tag.len().saturating_sub(1)) else {
-        return false;
-    };
-    let trimmed = inside.trim_start();
-    let bytes = trimmed.as_bytes();
-    let Some(name_end) = trimmed
-        .find(|character: char| character.is_ascii_whitespace() || matches!(character, '/' | '>'))
-    else {
-        return false;
-    };
-    let mut cursor = name_end;
-
-    while cursor < bytes.len() {
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() || bytes[cursor] == b'/' {
-            return false;
-        }
-
-        let attribute_start = cursor;
-        while cursor < bytes.len()
-            && !bytes[cursor].is_ascii_whitespace()
-            && !matches!(bytes[cursor], b'=' | b'/' | b'>')
+fn find_close_tag(html: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("</{}", name);
+    let needle_bytes = needle.as_bytes();
+    let hay = html.as_bytes();
+    let mut cursor = from.min(hay.len());
+    while let Some(off) = hay[cursor..].iter().position(|&b| b == b'<') {
+        let start = cursor + off;
+        if hay.len() >= start + needle_bytes.len()
+            && hay[start..start + needle_bytes.len()]
+                .iter()
+                .zip(needle_bytes.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
         {
-            cursor += 1;
+            return Some(start);
         }
-        if cursor == attribute_start {
-            cursor += 1;
-            continue;
-        }
-
-        if trimmed[attribute_start..cursor].eq_ignore_ascii_case(wanted) {
-            return true;
-        }
-
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor < bytes.len() && bytes[cursor] == b'=' {
-            cursor += 1;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if cursor < bytes.len() && matches!(bytes[cursor], b'\'' | b'"') {
-                let quote = bytes[cursor];
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor] != quote {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() {
-                    cursor += 1;
-                }
-            } else {
-                while cursor < bytes.len()
-                    && !bytes[cursor].is_ascii_whitespace()
-                    && bytes[cursor] != b'>'
-                {
-                    cursor += 1;
-                }
-            }
-        }
+        cursor = start + 1;
     }
-
-    false
+    None
 }
 
 fn fingerprint_css_recursive(context: &mut CssFingerprintContext<'_>, key: &str) -> Result<()> {
@@ -1222,8 +1264,14 @@ fn rewrite_html(
     fingerprints: &HashMap<String, Fingerprint>,
     site_prefix: &str,
     base_url: &str,
-) -> String {
+) -> (String, Vec<ProtectedResource>) {
     let mut output = String::with_capacity(html.len());
+    let mut protected: Vec<ProtectedResource> = Vec::new();
+    // Only full documents (with a <body>) get the boot shell. Fragment inputs
+    // keep legacy behavior: protected tags stay in place with SRI attributes.
+    let shell_mode = find_open_tag(html, "body").is_some()
+        && find_close_tag(html, "body", 0).is_some();
+    let mut pending_script_close = false;
     let mut index = 0;
     while let Some(offset) = html[index..].find('<') {
         let start = index + offset;
@@ -1238,11 +1286,26 @@ fn rewrite_html(
         }
         let Some(end) = find_tag_end(html, start) else {
             output.push_str(&html[start..]);
-            return output;
+            return (output, protected);
         };
         let tag = &html[start..=end];
-        let (rewritten_tag, tag_name, is_closing) =
+        let (rewritten_tag, tag_name, is_closing, prot) =
             rewrite_html_tag(tag, from_file, fingerprints, site_prefix, base_url);
+        if shell_mode {
+            if let Some(res) = prot {
+                if res.kind == ProtectedKind::Script {
+                    pending_script_close = true;
+                }
+                protected.push(res);
+                index = end + 1;
+                continue;
+            }
+            if pending_script_close && is_closing && tag_name.eq_ignore_ascii_case("script") {
+                pending_script_close = false;
+                index = end + 1;
+                continue;
+            }
+        }
         output.push_str(&rewritten_tag);
         index = end + 1;
 
@@ -1268,12 +1331,12 @@ fn rewrite_html(
                 index = close_start;
             } else {
                 output.push_str(&html[index..]);
-                return output;
+                return (output, protected);
             }
         }
     }
     output.push_str(&html[index..]);
-    output
+    (output, protected)
 }
 
 fn find_tag_end(input: &str, start: usize) -> Option<usize> {
@@ -1307,14 +1370,14 @@ fn rewrite_html_tag(
     fingerprints: &HashMap<String, Fingerprint>,
     site_prefix: &str,
     base_url: &str,
-) -> (String, String, bool) {
+) -> (String, String, bool, Option<ProtectedResource>) {
     if tag.len() < 3 || !tag.starts_with('<') {
-        return (tag.to_string(), String::new(), false);
+        return (tag.to_string(), String::new(), false, None);
     }
     let inside = &tag[1..tag.len() - 1];
     let trimmed = inside.trim_start();
     if trimmed.starts_with('!') || trimmed.starts_with('?') {
-        return (tag.to_string(), String::new(), false);
+        return (tag.to_string(), String::new(), false, None);
     }
     let closing = trimmed.starts_with('/');
     let name_start = if closing { 1 } else { 0 };
@@ -1325,11 +1388,11 @@ fn rewrite_html_tag(
         .map(|offset| name_start + offset)
         .unwrap_or(trimmed.len());
     if name_end <= name_start {
-        return (tag.to_string(), String::new(), closing);
+        return (tag.to_string(), String::new(), closing, None);
     }
     let tag_name = trimmed[name_start..name_end].to_string();
     if closing {
-        return (tag.to_string(), tag_name, true);
+        return (tag.to_string(), tag_name, true, None);
     }
 
     let mut attributes = Vec::new();
@@ -1463,9 +1526,20 @@ fn rewrite_html_tag(
         }
     }
 
-    if let Some(integrity) = sri {
+    let mut protected: Option<ProtectedResource> = None;
+    if let Some(integrity) = sri.clone() {
         set_or_add_attribute(&mut attributes, "integrity", &integrity);
         set_or_add_attribute(&mut attributes, "crossorigin", "anonymous");
+        let is_script = tag_name.eq_ignore_ascii_case("script");
+        let url = attributes.iter()
+            .find(|a| a.name.eq_ignore_ascii_case("src") || a.name.eq_ignore_ascii_case("href"))
+            .and_then(|a| a.value.clone())
+            .unwrap_or_default();
+        protected = Some(ProtectedResource {
+            url,
+            integrity,
+            kind: if is_script { ProtectedKind::Script } else { ProtectedKind::Css },
+        });
     }
 
     let mut output = String::new();
@@ -1489,7 +1563,7 @@ fn rewrite_html_tag(
     } else {
         output.push('>');
     }
-    (output, tag_name, false)
+    (output, tag_name, false, protected)
 }
 
 fn set_or_add_attribute(attributes: &mut Vec<HtmlAttribute>, name: &str, value: &str) {
@@ -1695,40 +1769,48 @@ mod tests {
     }
 
     #[test]
-    fn fingerprinting_injects_integrity_failure_fallback_before_protected_resources() {
+    fn fingerprinting_wraps_pages_in_boot_shell_with_pinned_resources() {
         let root = temp_dir();
         fs::write(root.join("style.css"), "body { color: black; }").unwrap();
         fs::write(root.join("app.js"), "console.log('ok');").unwrap();
         fs::write(
             root.join("index.html"),
-            r#"<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><script src="/app.js"></script></body></html>"#,
+            r#"<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><p>app content</p><script src="/app.js"></script></body></html>"#,
         )
         .unwrap();
 
         fingerprint_output_tree(&root, "https://example.test/").unwrap();
 
         let html = fs::read_to_string(root.join("index.html")).unwrap();
-        let fallback_position = html.find("data-xroutrz-integrity-fallback").unwrap();
-        let stylesheet_position = html.find("<link rel=\"stylesheet\"").unwrap();
-        assert!(
-            fallback_position < stylesheet_position,
-            "fallback listener must execute before the first SRI-protected resource"
-        );
-        assert!(html.contains("UNTRUSTED RESOURCE"));
-        assert!(!html.contains("A failure alone does not prove tampering."));
-        assert!(html.contains("window.addEventListener('error', handleResourceError, true)"));
-        assert_eq!(html.matches("data-xroutrz-integrity-fallback").count(), 1);
+        assert!(html.contains("id=\"xroutrz-fatal\""), "fatal screen must be in shell");
+        assert!(html.contains("id=\"xroutrz-app-template\""), "app template must be in shell");
+        assert!(html.contains("data-xroutrz-boot-shell"), "boot script must be in shell");
+        assert!(html.contains("Looks like there&#39;s a problem with this site"));
+        assert!(!html.contains("<script src=\"/app."), "protected script must not be in initial DOM");
+        let tpl_start = html.find("id=\"xroutrz-app-template\"").unwrap();
+        let tpl_end = tpl_start + html[tpl_start..].find("</template>").unwrap();
+        let tpl = &html[tpl_start..tpl_end];
+        assert!(tpl.contains("<p>app content</p>"), "app body must be inside template");
+        assert!(html.contains("\"url\":\"/app."), "pinned list must include app.js url");
+        assert!(html.contains("\"url\":\"/style."), "pinned list must include css url");
+        assert!(html.contains("sha256-"), "pinned list must include digests");
+        assert!(html.contains("data-xroutrz-integrity-fallback"));
+        assert!(html.contains("Unknown protected file"));
+        assert!(html.contains("de.style.overflow = 'hidden'"),
+            "fatal screen must lock scrolling on documentElement");
+        assert!(html.contains("document.body.style.position = 'fixed'"),
+            "fatal screen must fix body position to prevent scroll");
 
-        let html_before_second_pass = html;
+        let before = html;
         fingerprint_output_tree(&root, "https://example.test/").unwrap();
-        let html_after_second_pass = fs::read_to_string(root.join("index.html")).unwrap();
-        assert_eq!(html_before_second_pass, html_after_second_pass);
+        let after = fs::read_to_string(root.join("index.html")).unwrap();
+        assert_eq!(before, after);
 
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn fingerprinting_does_not_inject_integrity_fallback_without_sri_resources() {
+    fn fingerprinting_does_not_wrap_pages_without_protected_resources() {
         let root = temp_dir();
         fs::write(
             root.join("index.html"),
@@ -1740,6 +1822,7 @@ mod tests {
 
         let html = fs::read_to_string(root.join("index.html")).unwrap();
         assert!(!html.contains("data-xroutrz-integrity-fallback"));
+        assert!(!html.contains("data-xroutrz-boot-shell"));
 
         let _ = fs::remove_dir_all(root);
     }
@@ -1766,12 +1849,11 @@ mod tests {
         let js_hash = hex::encode(Sha256::digest(&js_bytes));
         assert!(html.contains("site."));
         assert!(html.contains(&format!("app.{}.js", js_hash)));
-        assert!(html.contains(&format!(
-            "integrity=\"sha256-{}\"",
-            base64_encode(&Sha256::digest(&js_bytes))
-        )));
-        assert!(html.contains("integrity=\"sha256-"));
-        assert!(html.contains("crossorigin=\"anonymous\""));
+        // Protected resources are pinned in the shell's PINNED JSON rather
+        // than as tag attributes; the digest is the same base64 string.
+        assert!(html.contains(&base64_encode(&Sha256::digest(&js_bytes))));
+        assert!(html.contains("sha256-"));
+
 
         let css_entry = fs::read_dir(root.join("css"))
             .unwrap()
@@ -1787,10 +1869,7 @@ mod tests {
         let css_hash = hex::encode(Sha256::digest(&css_bytes));
         assert!(css_name.contains(&css_hash));
         assert!(html.contains(&format!("/css/{}", css_name)));
-        let css_integrity = format!(
-            "integrity=\"sha256-{}\"",
-            base64_encode(&Sha256::digest(&css_bytes))
-        );
+        let css_integrity = base64_encode(&Sha256::digest(&css_bytes));
         assert!(html.contains(&css_integrity));
         let theme_name = fs::read_dir(root.join("css"))
             .unwrap()
